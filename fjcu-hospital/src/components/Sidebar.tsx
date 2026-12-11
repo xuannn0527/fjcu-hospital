@@ -1,7 +1,17 @@
+/* 側邊欄 */
 import { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-// ★ 1. 新增引入 Home 圖示
-import { Home, Stethoscope, History, PieChart, User, Settings, LogOut, ChevronLeft, ChevronRight } from 'lucide-react';
+import {
+  Home,
+  History,
+  PieChart,
+  User,
+  Settings,
+  LogOut,
+  ChevronLeft,
+  ChevronRight,
+  ShieldPlus,
+} from 'lucide-react';
 
 interface SidebarProps {
   onLogout: () => void;
@@ -10,55 +20,55 @@ interface SidebarProps {
 export default function Sidebar({ onLogout }: SidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  // 控制側邊欄是否收合的狀態
   const [isCollapsed, setIsCollapsed] = useState(false);
 
-  // ★ 2. 在選單陣列最上方加入「主頁」 (路徑設為 '/')
+  // 已移除「管理」項目
   const menuItems = [
-    { path: '/', icon: <Home size={24} />, label: '首頁' },
-    { path: '/triage', icon: <Stethoscope size={24} />, label: '管理' },
-    { path: '/records', icon: <History size={24} />, label: '病歷' },
-    { path: '/personnel', icon: <User size={24} />, label: '人員' },
-    { path: '/statistics', icon: <PieChart size={24} />, label: '統計' },
-    { path: '/settings', icon: <Settings size={24} />, label: '設定' },
+    { path: '/', icon: <Home size={26} />, label: '首頁' },
+    { path: '/records', icon: <History size={26} />, label: '病歷' },
+    { path: '/personnel', icon: <User size={26} />, label: '人員' },
+    { path: '/statistics', icon: <PieChart size={26} />, label: '統計' },
+    { path: '/settings', icon: <Settings size={26} />, label: '設定' },
   ];
 
+  const isAiAdminActive = location.pathname.startsWith('/ai-admin');
+
   return (
-    <div style={{
-      position: 'relative',
-      width: isCollapsed ? '0px' : '80px',
-      height: '100%',
-      transition: 'width 0.3s ease',
-      zIndex: 50 // 確保按鈕與側邊欄在最上層
-    }}>
-      
-      {/* 側邊欄背景與隱藏裁切區 */}
-      <div style={{
-        width: '100%',
+    <div
+      style={{
+        position: 'relative',
+        width: isCollapsed ? '0px' : '92px',
         height: '100%',
-        backgroundColor: '#1E293B',
-        overflow: 'hidden' // 當寬度縮減時，隱藏超出範圍的內容
-      }}>
-        
-        {/* 固定 80px 的內容區，確保動畫過程中選單不會變形 */}
-        <div style={{
-          width: '80px', 
-          height: '100%', 
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          padding: '24px 0',
-          boxSizing: 'border-box'
-        }}>
-          
-          {/* 上半部選單區塊 */}
+        transition: 'width 0.3s ease',
+        zIndex: 50,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          backgroundColor: '#1E293B',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            width: '92px',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            padding: '22px 0',
+            boxSizing: 'border-box',
+          }}
+        >
+          {/* 上半部主選單 */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', width: '100%' }}>
             {menuItems.map((item) => {
-              // ★ 3. 修正 isActive 邏輯，避免 '/' 同時點亮兩個按鈕
-              const isActive = location.pathname === item.path;
-              
+              const isActive = !isAiAdminActive && location.pathname === item.path;
+
               return (
-                <div 
+                <div
                   key={item.label}
                   onClick={() => navigate(item.path)}
                   style={{
@@ -67,23 +77,31 @@ export default function Sidebar({ onLogout }: SidebarProps) {
                     alignItems: 'center',
                     gap: '6px',
                     cursor: 'pointer',
-                    opacity: isActive ? 1 : 0.5, 
-                    transition: 'all 0.2s' 
+                    opacity: isActive ? 1 : 0.65,
+                    transition: 'all 0.2s',
                   }}
                 >
-                  <div style={{
-                    width: '48px',
-                    height: '48px',
-                    backgroundColor: isActive ? '#3B82F6' : 'transparent',
-                    borderRadius: '12px',
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    color: 'white'
-                  }}>
+                  <div
+                    style={{
+                      width: '52px',
+                      height: '52px',
+                      backgroundColor: isActive ? '#3B82F6' : 'transparent',
+                      borderRadius: '14px',
+                      display: 'flex',
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      color: 'white',
+                    }}
+                  >
                     {item.icon}
                   </div>
-                  <span style={{ fontSize: '12px', color: 'white', fontWeight: isActive ? 'bold' : 'normal' }}>
+                  <span
+                    style={{
+                      fontSize: '14px',
+                      color: 'white',
+                      fontWeight: isActive ? 'bold' : 'normal',
+                    }}
+                  >
                     {item.label}
                   </span>
                 </div>
@@ -91,29 +109,74 @@ export default function Sidebar({ onLogout }: SidebarProps) {
             })}
           </div>
 
-          {/* 下半部：登出按鈕 */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', width: '100%', marginTop: 'auto', paddingBottom: '16px' }}>
-            <div 
-              onClick={onLogout} 
-              style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', opacity: 0.5, transition: 'opacity 0.2s' }}
-              onMouseEnter={(e) => e.currentTarget.style.opacity = '1'}
-              onMouseLeave={(e) => e.currentTarget.style.opacity = '0.5'}
+          {/* 下半部：AI 後台 + 登出按鈕 */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '16px',
+              width: '100%',
+              marginTop: 'auto',
+              paddingBottom: '12px',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => navigate('/ai-admin')}
+              style={{
+                width: '66px',
+                padding: '10px 4px',
+                borderRadius: '12px',
+                border: `1.5px solid ${isAiAdminActive ? '#38BDF8' : '#0284C7'}`,
+                backgroundColor: isAiAdminActive ? 'rgba(14, 165, 233, 0.24)' : 'rgba(14, 165, 233, 0.1)',
+                color: '#7DD3FC',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: '4px',
+                cursor: 'pointer',
+                fontSize: '13px',
+                fontWeight: 700,
+              }}
+              title="進入 AI 後台管理"
+            >
+              <ShieldPlus size={20} color="#38BDF8" />
+              <span>AI 後台</span>
+            </button>
+
+            <div
+              onClick={onLogout}
+              style={{
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                cursor: 'pointer',
+                opacity: 0.65,
+                transition: 'opacity 0.2s',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.opacity = '1';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.opacity = '0.65';
+              }}
               title="登出系統"
             >
               <LogOut size={24} color="white" />
             </div>
           </div>
-
         </div>
       </div>
 
-      {/* 展開/收合 開關按鈕 (懸浮於側邊欄邊緣) */}
+      {/* 展開/收合開關按鈕 */}
       <button
+        type="button"
         onClick={() => setIsCollapsed(!isCollapsed)}
         style={{
           position: 'absolute',
           top: '260px',
-          right: '-16px', // 讓按鈕一半凸出於側邊欄外
+          right: '-16px',
           width: '32px',
           height: '32px',
           backgroundColor: '#3B82F6',
@@ -126,13 +189,12 @@ export default function Sidebar({ onLogout }: SidebarProps) {
           color: 'white',
           boxShadow: '0 2px 4px rgba(0,0,0,0.2)',
           outline: 'none',
-          zIndex: 51
+          zIndex: 51,
         }}
-        title={isCollapsed ? "展開選單" : "收合選單"}
+        title={isCollapsed ? '展開選單' : '收合選單'}
       >
         {isCollapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
       </button>
-
     </div>
   );
 }

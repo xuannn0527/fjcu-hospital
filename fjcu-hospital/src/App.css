@@ -1,3 +1,21 @@
+/* 全域字體舒適放大 */
+body {
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+table th,
+table td {
+  font-size: 15px !important;
+}
+
+button,
+input,
+select,
+textarea {
+  font-size: 15px !important;
+}
+
 .counter {
   font-size: 16px;
   padding: 5px 10px;

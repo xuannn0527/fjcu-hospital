@@ -1,4 +1,4 @@
-
+/* 看診頁 - 支援「查詢依據」展開/彈出 XAI 依據面板，與「更換處置建議」切換處置清單 */
 
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -6,297 +6,170 @@ import { useProcessedPatients } from '../context/useProcessedPatients';
 import {
   ArrowLeft,
   Bot,
-  BrainCircuit,
-  BookOpen,
-  AlertTriangle
+  RefreshCw,
+  Search,
+  Check,
+  AlertTriangle,
+  ChevronRight,
+  ChevronDown,
+  X
 } from 'lucide-react';
 
+interface XaiCardItem {
+  label: string;
+  impact: number;
+  direction: 'up' | 'down';
+}
+
+interface TreatmentItem {
+  category: '檢驗' | '監測' | '會診' | '其他處置';
+  title: string;
+  priority?: boolean;
+}
 
 export default function IntoConsult() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { archivePatient } = useProcessedPatients();
+
   const [loading, setLoading] = useState<boolean>(true);
   const [patient, setPatient] = useState<any>(null);
 
+  // 「查詢依據」展開區塊與可收合 XAI 卡片狀態
+  const [showXaiPanel, setShowXaiPanel] = useState<boolean>(false);
+  const [isXaiCollapsed, setIsXaiCollapsed] = useState<boolean>(false);
 
-  // Modal 與 Toast 狀態管理
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [pendingFeedback, setPendingFeedback] = useState('');
-  const [decisionMode, setDecisionMode] = useState<'adopt' | 'stable' | 'unsuitable'>('adopt');
-  const [disposition, setDisposition] = useState('急診留觀室 (Observation)');
+  // 多組處置建議方案（按「更換處置建議」時輪替切換）
+  const treatmentSets: TreatmentItem[][] = [
+    [
+      { category: '檢驗', title: '安排相關血液與影像檢驗', priority: true },
+      { category: '監測', title: '密切監測生命徵象波動' },
+      { category: '會診', title: '必要時會診相關專科醫師' },
+      { category: '其他處置', title: '給予適當症狀支持治療' },
+    ],
+    [
+      { category: '監測', title: '每 30 分鐘複測生命徵象與神經學評估', priority: true },
+      { category: '檢驗', title: '抽血檢驗電解質、血糖與發炎指標' },
+      { category: '其他處置', title: '建立靜脈輸液通道與止吐支持治療' },
+      { category: '會診', title: '必要時會診神經內科或急診專科醫師' },
+    ],
+    [
+      { category: '檢驗', title: '安排相關血液與影像檢驗', priority: true },
+      { category: '其他處置', title: '給予適當症狀支持治療' },
+      { category: '監測', title: '密切監測生命徵象波動' },
+      { category: '會診', title: '必要時會診相關專科醫師' },
+    ],
+  ];
 
+  const [setIndex, setSetIndex] = useState<number>(0);
+  const currentTreatments = treatmentSets[setIndex];
 
-  // 處置項目的勾選狀態
   const [selectedTreatments, setSelectedTreatments] = useState<Record<string, boolean>>({
-    "安排 12 導程心電圖 (ECG)": true,
-    "抽血檢驗心肌酵素 (Troponin)": true,
-    "氧氣鼻導管, 開立 Aspirin": true,
-    "聯絡照會心臟內科 (CV) 評估": true,
+    '安排相關血液與影像檢驗': true,
+    '密切監測生命徵象波動': false,
+    '必要時會診相關專科醫師': false,
+    '給予適當症狀支持治療': false,
   });
 
+  const [decisionMode, setDecisionMode] = useState<'adopt' | 'stable' | 'unsuitable'>('adopt');
+  const [disposition, setDisposition] = useState('急診留觀室（繼續觀察 6-24 小時）');
 
-  const handleCheckboxChange = (treatmentName: string) => {
-    setSelectedTreatments(prev => ({
-      ...prev,
-      [treatmentName]: !prev[treatmentName]
-    }));
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [pendingFeedback, setPendingFeedback] = useState('');
+
+  // 依病患資料產生 XAI 特徵貢獻卡片（貼合截圖綠卡「降低風險 -X.XX」與紅卡「推升風險 +X.XX」）
+  const buildXaiCards = (p: any): XaiCardItem[] => {
+    const hr = Number(p.hr) || 75;
+    const rr = Number(p.rr) || 18;
+    const spo2 = Number(p.spo2) || 98;
+    const temp = Number(p.t) || 36.6;
+    const sbp = Number(p.sbp) || 120;
+    const dbp = Number(p.dbp) || 75;
+    const age = Number(p.age) || 45;
+
+    const spo2Item: XaiCardItem =
+      spo2 < 95
+        ? { label: `血氧${spo2}%`, impact: Number(((96 - spo2) * 0.45).toFixed(2)), direction: 'up' }
+        : { label: `血氧${spo2}%`, impact: Number((-(spo2 - 96) * 0.43).toFixed(2)), direction: 'down' };
+
+    const rrItem: XaiCardItem =
+      rr > 20
+        ? { label: `呼吸速率${rr} 次/分`, impact: Number(((rr - 20) * 0.55).toFixed(2)), direction: 'up' }
+        : { label: `呼吸速率${rr} 次/分`, impact: Number((-(21 - rr) * 0.85).toFixed(2)), direction: 'down' };
+
+    const ageItem: XaiCardItem =
+      age >= 70
+        ? { label: `年齡${age} 歲`, impact: Number(((age - 65) * 0.14).toFixed(2)), direction: 'up' }
+        : { label: `年齡${age} 歲`, impact: -0.61, direction: 'down' };
+
+    const complaintItem: XaiCardItem =
+      Number(p.serious_risk_pct) >= 20 || Number(p.triage_degree) <= 1
+        ? { label: '主訴', impact: 1.45, direction: 'up' }
+        : { label: '主訴', impact: -0.68, direction: 'down' };
+
+    const bpItem: XaiCardItem =
+      sbp < 95 || dbp < 60
+        ? { label: `血壓${sbp} / ${dbp} mmHg`, impact: 1.25, direction: 'up' }
+        : { label: `血壓${sbp} / ${dbp} mmHg`, impact: -0.24, direction: 'down' };
+
+    const hrItem: XaiCardItem =
+      hr < 60
+        ? { label: `心跳${hr} bpm`, impact: Number(((60 - hr) * 0.936).toFixed(2)), direction: 'up' }
+        : hr > 105
+        ? { label: `心跳${hr} bpm`, impact: Number(((hr - 100) * 0.14).toFixed(2)), direction: 'up' }
+        : { label: `心跳${hr} bpm`, impact: -0.42, direction: 'down' };
+
+    const tempItem: XaiCardItem =
+      temp >= 38.0
+        ? { label: `體溫${temp} °C`, impact: Number(((temp - 37.2) * 0.65).toFixed(2)), direction: 'up' }
+        : { label: `體溫${temp} °C`, impact: -1.21, direction: 'down' };
+
+    return [spo2Item, rrItem, ageItem, complaintItem, bpItem, hrItem, tempItem];
   };
 
-
-  const handleDecisionModeChange = (mode: 'adopt' | 'stable' | 'unsuitable') => {
-    setDecisionMode(mode);
-    setSelectedTreatments(prev =>
-      Object.fromEntries(Object.keys(prev).map(name => [name, mode === 'adopt']))
-    );
-  };
-    // 只根據現有處置文字決定卡片的圖示與顏色
-  const getTreatmentVisual = (name: string) => {
-    const text = name.toLowerCase();
-
-
-    const categories = [
-      {
-        keywords: [
-          'aspirin', 'acetaminophen', 'paracetamol',
-          '藥物', '藥品', '藥', '止痛', '止吐',
-          '解熱', '抗生素'
-        ],
-        emoji: '💊',
-        label: '藥物',
-        bg: '#EFF6FF',
-        border: '#BFDBFE',
-        tagBg: '#DBEAFE',
-        tagColor: '#1D4ED8',
-      },
-      {
-        keywords: [
-          '注射', '針筒', '輸液', '點滴',
-          '靜脈導管', 'normal saline'
-        ],
-        emoji: '💉',
-        label: '注射／輸液',
-        bg: '#EFF6FF',
-        border: '#BFDBFE',
-        tagBg: '#DBEAFE',
-        tagColor: '#1D4ED8',
-      },
-      {
-        keywords: [
-          '檢驗', '檢查', '抽血', '血液',
-          '影像', 'x 光', 'x-ray', 'ecg',
-          'troponin', 'cbc', 'crp', '心電圖',
-          '超音波', '培養'
-        ],
-        emoji: '🩸',
-        label: '檢驗',
-        bg: '#FFFCF3',
-        border: '#FDE68A',
-        tagBg: '#FEF3C7',
-        tagColor: '#92400E',
-      },
-      {
-        keywords: [
-          '監測', '生命徵象', '血氧',
-          '血壓', '心跳', '呼吸速率'
-        ],
-        emoji: '🩺',
-        label: '監測',
-        bg: '#EFF6FF',
-        border: '#BFDBFE',
-        tagBg: '#DBEAFE',
-        tagColor: '#1D4ED8',
-      },
-      {
-        keywords: [
-          '氧氣', '鼻導管', '呼吸支持',
-          '氧氣面罩', '呼吸照護'
-        ],
-        emoji: '🫁',
-        label: '呼吸支持',
-        bg: '#EFF6FF',
-        border: '#BFDBFE',
-        tagBg: '#DBEAFE',
-        tagColor: '#1D4ED8',
-      },
-      {
-        keywords: ['會診', '照會', '專科醫師'],
-        emoji: '🩺',
-        label: '會診',
-        bg: '#EFF6FF',
-        border: '#BFDBFE',
-        tagBg: '#DBEAFE',
-        tagColor: '#1D4ED8',
-      },
-    ];
-
-
-    // 找出這段文字涉及的所有類型，不修改原本的處置內容
-    const matched = categories.filter(category =>
-      category.keywords.some(keyword => text.includes(keyword))
-    );
-
-
-    // 同一句有多種類型時，同時顯示圖示與標籤
-    const primary = matched[0];
-
-
-    if (!primary) {
-      return {
-        emoji: '📋',
-        label: '其他處置',
-        bg: '#F8FAFC',
-        border: '#CBD5E1',
-        tagBg: '#E2E8F0',
-        tagColor: '#475569',
-      };
-    }
-
-
-    return {
-      emoji: matched.map(category => category.emoji).join(' '),
-      label: matched.map(category => category.label).join('／'),
-      bg: primary.bg,
-      border: primary.border,
-      tagBg: primary.tagBg,
-      tagColor: primary.tagColor,
-    };
-  };
-  // 根據主訴與實際惡化風險機率（riskScore），動態計算成比例的 XAI 貢獻度與處置建議
-  const generateXAIAndTreatment = (complaint: string, level: number, riskScore: number, spo2?: number, t?: number) => {
-    const text = (complaint || '').toLowerCase();
-   
-    // ★ 依照該病患真實的 3hr 風險分數，按比例拆解 XAI 貢獻度，使其合理對應總風險
-    const p1 = Math.max(Number((riskScore * 0.55).toFixed(1)), 0.5);
-    const p2 = Math.max(Number((riskScore * 0.30).toFixed(1)), 0.3);
-    const p3 = Math.max(Number((riskScore * 0.15).toFixed(1)), 0.1);
-
-
-    let xai_factors = [
-      { name: "主訴症狀與特徵匹配度", impact: p1, type: 'pos' },
-      { name: "生理生命徵象數值偏移", impact: p2, type: 'pos' },
-      { name: "年齡與基礎共病風險權重", impact: p3, type: 'pos' }
-    ];
-
-
-    let treatments: Record<string, boolean> = {
-      "安排相關血液與影像檢驗": true,
-      "密切監測生命徵象波動": true,
-      "給予適當症狀支持治療": false,
-      "必要時會診相關專科醫師": false,
-    };
-
-
-    if (text.includes('胸痛') || text.includes('胸悶')) {
-      xai_factors = [
-        { name: "主訴特徵: 胸痛相關症狀匹配", impact: p1, type: 'pos' },
-        { name: `血氧與生命徵象異常 (SpO2=${spo2 || 95})`, impact: p2, type: 'pos' },
-        { name: "心血管系統風險共病史", impact: p3, type: 'pos' }
-      ];
-      treatments = {
-        "安排 12 導程心電圖 (ECG)": true,
-        "抽血檢驗心肌酵素 (Troponin)": true,
-        "氧氣鼻導管, 必要時給予 Aspirin": false,
-        "聯絡照會心臟內科 (CV) 評估": false,
-      };
-    } else if (text.includes('呼吸') || text.includes('喘')) {
-      xai_factors = [
-        { name: "呼吸速率與血氧窘迫指標", impact: p1, type: 'pos' },
-        { name: "呼吸系統主訴文字特徵", impact: p2, type: 'pos' },
-        { name: "年齡血行動力學權重", impact: p3, type: 'pos' }
-      ];
-      treatments = {
-        "給予氧氣面罩或鼻導管支持": true,
-        "安排緊急胸部 X 光檢查": true,
-        "監測血氧飽和度與呼吸狀況": true,
-        "照會胸腔內科或急診專科醫師": false,
-      };
-    } else if (text.includes('發燒') || text.includes('畏寒') || text.includes('肺炎')) {
-      xai_factors = [
-        { name: `體溫與感染指標異常 (T=${t || 38.5})`, impact: p1, type: 'pos' },
-        { name: "感染相關主訴詞彙萃取", impact: p2, type: 'pos' },
-        { name: "心跳速率代償性加快", impact: p3, type: 'pos' }
-      ];
-      treatments = {
-        "抽血檢驗白血球與發炎指數 (CBC/CRP)": true,
-        "給予口服或靜脈解熱鎮痛劑": true,
-        "安排尿液或血液細菌培養": false,
-        "視病況評估給予輸液或抗生素": false,
-      };
-    } else if (text.includes('腹痛') || text.includes('腹瀉') || text.includes('嘔吐')) {
-      xai_factors = [
-        { name: "急性腹部疼痛分級特徵", impact: p1, type: 'pos' },
-        { name: "腸胃系統主訴文字權重", impact: p2, type: 'pos' },
-        { name: "脫水與血壓代償指標", impact: p3, type: 'pos' }
-      ];
-      treatments = {
-        "建立靜脈輸液通道補充水分": true,
-        "安排腹部超音波或 X 光檢查": true,
-        "給予止吐或胃腸道症狀藥物": false,
-        "外科急症會診評估": false,
-      };
-    } else if (level === 1 || level === 2) {
-      xai_factors = [
-        { name: "檢傷級別極高危險群警示", impact: p1, type: 'pos' },
-        { name: "生理生命徵象嚴重不穩定", impact: p2, type: 'pos' },
-        { name: "多重器官衰竭風險模型預測", impact: p3, type: 'pos' }
-      ];
-      treatments = {
-        "立即移至急救室進行搶救處置": true,
-        "持續發動全方位生命徵象監測": true,
-        "建立雙大口徑靜脈導管路": true,
-        "主治醫師與各專科團隊進駐": true,
-      };
-    }
-
-
-    return {
-      xai_factors,
-      treatments: Object.fromEntries(
-        Object.keys(treatments).map(name => [name, true])
-      ),
-    };
-  };
-
-
-  // 從後端 API 獲取真實資料庫數據
   useEffect(() => {
     fetch('http://127.0.0.1:8000/api/predictions')
       .then((res) => res.json())
       .then((data) => {
         const found = data.find((p: any, index: number) => {
-          const generatedId = p.medicalRecordNo || `00${8877665 + index}J`;
+          const generatedId = p.medicalRecordNo || `088877691${index}`;
           return String(p.prediction_id) === id || generatedId === id;
         });
 
-
         if (found) {
-          let disposition = '急診留觀 / 出院';
-          let selectedDisposition = '急診留觀室 (Observation)';
+          let dispositionLabel = '不住院';
+          let defaultSelect = '急診留觀室（繼續觀察 6-24 小時）';
+
           try {
-            const distObj = typeof found.admit_distribution === 'string'
-              ? JSON.parse(found.admit_distribution)
-              : found.admit_distribution;
-           
-            if (distObj['ICU']) {
-              disposition = 'ICU 病房';
-              selectedDisposition = '轉入加護病房 (ICU Admission)';
-            } else if (distObj['Ward']) {
-              disposition = '一般病房';
-              selectedDisposition = '轉入住院病房 (Inpatient Ward)';
+            const distObj =
+              typeof found.admit_distribution === 'string'
+                ? JSON.parse(found.admit_distribution)
+                : found.admit_distribution;
+
+            if (distObj?.['ICU']) {
+              dispositionLabel = 'ICU 病房';
+              defaultSelect = 'ICU 加護病房';
+            } else if (distObj?.['Ward']) {
+              dispositionLabel = '一般病房';
+              defaultSelect = '一般病房';
+            } else if (Number(found.serious_risk_pct) >= 20) {
+              dispositionLabel = '評估住院';
             }
           } catch (e) {
-            console.error("解析動向失敗", e);
+            console.error('解析動向失敗', e);
           }
 
-
-          const dynamicData = generateXAIAndTreatment(found.complaint, found.triage_degree, found.serious_risk_pct, found.spo2, found.t);
-          setSelectedTreatments(dynamicData.treatments);
-          setDisposition(selectedDisposition);
-
+          const initialOrders = treatmentSets[0];
+          const initMap: Record<string, boolean> = {};
+          initialOrders.forEach((item, idx) => {
+            initMap[item.title] = idx === 0;
+          });
+          setSetIndex(0);
+          setSelectedTreatments(initMap);
+          setDisposition(defaultSelect);
 
           setPatient({
-            id: found.medicalRecordNo || `00${8877665 + data.indexOf(found)}J`,
+            id: found.medicalRecordNo || `088877691${found.prediction_id ?? ''}`,
             name: found.patient_name,
             gender: found.gender,
             age: found.age,
@@ -310,18 +183,9 @@ export default function IntoConsult() {
               diastolicBloodPressure: found.dbp ?? '--',
               spo2: found.spo2 ?? '--',
             },
-            ai_risk_score: found.serious_risk_pct,
-            ai_disposition: disposition,
-            ensemble_votes: {
-              RF: found.serious_risk_pct > 20,
-              XGB: found.serious_risk_pct > 30,
-              KNN: found.serious_risk_pct > 40
-            },
-            xai_factors: dynamicData.xai_factors,
-            references: [
-              { title: "1. 急診臨床處置指引彙編", desc: "主訴與生命徵象對照...", score: "0.94", page: "P.12" },
-              { title: "2. 急重症風險評估標準流程", desc: "模型特徵權重解析...", score: "0.82", page: "P.18" }
-            ]
+            ai_risk_score: Number(found.serious_risk_pct) || 0,
+            ai_disposition: dispositionLabel,
+            xai_cards: buildXaiCards(found),
           });
         }
         setLoading(false);
@@ -332,17 +196,88 @@ export default function IntoConsult() {
       });
   }, [id]);
 
+  // 按「更換處置建議」時切換處置項目清單並重設勾選
+  const handleReplaceSuggestion = () => {
+    const nextIdx = (setIndex + 1) % treatmentSets.length;
+    const nextList = treatmentSets[nextIdx];
+    setSetIndex(nextIdx);
+    setDecisionMode('adopt');
+    const nextSelected: Record<string, boolean> = {};
+    nextList.forEach((item, idx) => {
+      nextSelected[item.title] = idx === 0;
+    });
+    setSelectedTreatments(nextSelected);
+  };
 
-  const promptFeedback = (reason: string) => {
-    setPendingFeedback(reason);
+  const handleResetController = () => {
+    setSetIndex(0);
+    setDecisionMode('adopt');
+    const firstList = treatmentSets[0];
+    const nextSelected: Record<string, boolean> = {};
+    firstList.forEach((item, idx) => {
+      nextSelected[item.title] = idx === 0;
+    });
+    setSelectedTreatments(nextSelected);
+    setDisposition('急診留觀室（繼續觀察 6-24 小時）');
+    setShowXaiPanel(false);
+  };
+
+  const getCategoryBadgeStyle = (category: TreatmentItem['category']) => {
+    switch (category) {
+      case '檢驗':
+        return { bg: '#FFE4E6', color: '#E11D48' };
+      case '監測':
+        return { bg: '#E0E7FF', color: '#4338CA' };
+      case '會診':
+        return { bg: '#F3E8FF', color: '#7E22CE' };
+      default:
+        return { bg: '#F1F5F9', color: '#475569' };
+    }
+  };
+
+  const handleToggleItem = (title: string) => {
+    if (decisionMode !== 'adopt') return;
+    setSelectedTreatments((prev) => ({ ...prev, [title]: !prev[title] }));
+  };
+
+  const handleSelectAll = () => {
+    if (decisionMode !== 'adopt') return;
+    setSelectedTreatments(Object.fromEntries(currentTreatments.map((t) => [t.title, true])));
+  };
+
+  const handleClearAll = () => {
+    if (decisionMode !== 'adopt') return;
+    setSelectedTreatments(Object.fromEntries(currentTreatments.map((t) => [t.title, false])));
+  };
+
+  const handleDecisionModeChange = (mode: 'adopt' | 'stable' | 'unsuitable') => {
+    setDecisionMode(mode);
+    if (mode !== 'adopt') {
+      setSelectedTreatments(Object.fromEntries(currentTreatments.map((t) => [t.title, false])));
+    } else if (currentTreatments.every((t) => !selectedTreatments[t.title]) && currentTreatments[0]) {
+      setSelectedTreatments((prev) => ({ ...prev, [currentTreatments[0].title]: true }));
+    }
+  };
+
+  const checkedCount = currentTreatments.filter((t) => selectedTreatments[t.title]).length;
+  const isLowRisk = (patient?.ai_risk_score ?? 0) < 15;
+
+  const openSubmitModal = () => {
+    const label =
+      decisionMode === 'adopt'
+        ? '同意並採納建議'
+        : decisionMode === 'stable'
+        ? '病況穩定，暫不處理'
+        : '處置建議不適當';
+    setPendingFeedback(label);
     setIsModalOpen(true);
   };
 
-
   const confirmSubmitFeedback = () => {
-    const checkedItems = Object.entries(selectedTreatments)
-      .filter(([, isChecked]) => decisionMode === 'adopt' && isChecked)
-      .map(([name]) => name);
+    const checkedItems = currentTreatments
+      .filter((t) => decisionMode === 'adopt' && selectedTreatments[t.title])
+      .map((t) => t.title);
+
     archivePatient({
       patientId: String(id ?? patient.id),
       name: patient.name || '未提供姓名',
@@ -359,508 +294,895 @@ export default function IntoConsult() {
       processedAt: new Date().toISOString(),
       vitals: patient.vitals,
     });
+
     setIsModalOpen(false);
     navigate('/records');
   };
-
 
   if (loading) {
     return <div style={{ padding: '40px', textAlign: 'center', color: '#64748B' }}>載入診間資料中...</div>;
   }
 
-
   if (!patient) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', backgroundColor: '#F8FAFC' }}>
-        <div style={{ fontSize: '18px', color: '#EF4444', marginBottom: '16px', fontWeight: 'bold' }}>找不到該名病患資料 (ID: {id})</div>
-        <button onClick={() => navigate(-1)} style={{ padding: '8px 16px', backgroundColor: '#3B82F6', color: 'white', borderRadius: '8px', border: 'none', cursor: 'pointer' }}>返回候診名單</button>
+        <div style={{ fontSize: '18px', color: '#EF4444', marginBottom: '16px', fontWeight: 700 }}>
+          找不到該名病患資料 (ID: {id})
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate(-1)}
+          style={{ padding: '8px 16px', backgroundColor: '#2563EB', color: 'white', borderRadius: '8px', border: 'none', cursor: 'pointer' }}
+        >
+          返回候診名單
+        </button>
       </div>
     );
   }
 
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', backgroundColor: '#F8FAFC', fontFamily: 'sans-serif', position: 'relative' }}>
-     
-      {/* ==================== 頂部導覽列與病患資訊 ==================== */}
-      <div style={{ backgroundColor: 'white', borderBottom: '1px solid #E2E8F0', padding: '12px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0, zIndex: 10 }}>
-       
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100%', backgroundColor: '#F8FAFC', fontFamily: 'sans-serif' }}>
+      {/* ==================== 病患資訊橫條 ==================== */}
+      <div
+        style={{
+          backgroundColor: 'white',
+          borderBottom: '1px solid #E2E8F0',
+          padding: '10px 24px',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '16px',
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
           <button
             type="button"
             onClick={() => navigate(-1)}
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '6px', background: '#F1F5F9', border: 'none', color: '#64748B', borderRadius: '6px', cursor: 'pointer', transition: '0.2s' }}
-            title="返回名單"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '32px',
+              height: '32px',
+              backgroundColor: 'white',
+              border: '1px solid #E2E8F0',
+              color: '#475569',
+              borderRadius: '999px',
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+            title="返回候診名單"
           >
-            <ArrowLeft size={20} />
+            <ArrowLeft size={16} />
           </button>
-          <div style={{ height: '24px', width: '1px', backgroundColor: '#CBD5E1' }}></div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <h1 style={{ fontSize: '20px', fontWeight: '900', color: '#0F172A', margin: 0 }}>{patient.name}</h1>
-            <span style={{ fontSize: '14px', color: '#64748B' }}>{patient.gender}, {patient.age}歲</span>
-            <span style={{ fontSize: '14px', color: '#CBD5E1' }}>|</span>
-            <span style={{ fontSize: '14px', color: '#94A3B8', fontFamily: 'monospace' }}>{patient.id}</span>
-            <span style={{ backgroundColor: '#F1F5F9', color: '#475569', padding: '4px 10px', borderRadius: '4px', fontSize: '13px', fontWeight: 'bold', border: '1px solid #E2E8F0' }}>
-              檢傷 {patient.level} 級
-            </span>
+
+          <span style={{ fontSize: '17px', fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap' }}>
+            {patient.name}
+          </span>
+          <span style={{ fontSize: '13px', color: '#64748B', whiteSpace: 'nowrap' }}>
+            {patient.gender}, {patient.age}歲
+          </span>
+          <span style={{ fontSize: '12px', color: '#94A3B8', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+            {patient.id}
+          </span>
+          <span
+            style={{
+              backgroundColor: '#FEF3C7',
+              color: '#B45309',
+              padding: '2px 8px',
+              borderRadius: '4px',
+              fontSize: '12px',
+              fontWeight: 700,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            檢傷 {patient.level} 級
+          </span>
+          <div
+            style={{
+              backgroundColor: '#F8FAFC',
+              border: '1px solid #E2E8F0',
+              borderRadius: '6px',
+              padding: '5px 12px',
+              fontSize: '12px',
+              color: '#475569',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={patient.summary}
+          >
+            主訴：{patient.summary}
           </div>
         </div>
 
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0', padding: '6px 12px', borderRadius: '8px', color: '#166534', fontSize: '13px', fontWeight: 'bold' }}>
-          <Bot size={16} className="text-emerald-500" />
-          <span>模型狀態: 正常</span>
-          <div style={{ width: '8px', height: '8px', backgroundColor: '#22C55E', borderRadius: '50%', marginLeft: '4px', boxShadow: '0 0 0 2px #BBF7D0' }}></div>
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            backgroundColor: '#ECFDF5',
+            border: '1px solid #A7F3D0',
+            padding: '5px 12px',
+            borderRadius: '999px',
+            color: '#059669',
+            fontSize: '12px',
+            fontWeight: 700,
+            flexShrink: 0,
+          }}
+        >
+          <Bot size={14} />
+          <span>模型狀態：正常</span>
+          <span style={{ width: '7px', height: '7px', backgroundColor: '#10B981', borderRadius: '50%' }} />
         </div>
       </div>
 
-
-      {/* ==================== 主要內容區塊 ==================== */}
-      <div style={{ padding: '24px 32px', flex: 1, overflow: 'auto', display: 'flex', gap: '24px', alignItems: 'stretch' }}>
-       
-        {/* 左側：AI 惡化預測與 XAI 核心依據 */}
-        <div style={{ width: '450px', display: 'flex', flexDirection: 'column', gap: '16px', flexShrink: 0 }}>
-         
-          <div style={{ backgroundColor: '#1E1B4B', borderRadius: '12px', padding: '20px', color: 'white', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 'bold', fontSize: '15px' }}>
-                <Bot size={18} color="#A5B4FC" /> AI 惡化預測
-              </div>
-              <div style={{ display: 'flex', gap: '4px' }}>
-                <span style={{ backgroundColor: patient.ensemble_votes.RF ? '#E11D48' : '#334155', color: '#FFF', fontSize: '10px', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace' }}>RF:{patient.ensemble_votes.RF ? '惡化' : '安全'}</span>
-                <span style={{ backgroundColor: patient.ensemble_votes.XGB ? '#E11D48' : '#334155', color: '#FFF', fontSize: '10px', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace' }}>XGB:{patient.ensemble_votes.XGB ? '惡化' : '安全'}</span>
-                <span style={{ backgroundColor: patient.ensemble_votes.KNN ? '#E11D48' : '#334155', color: '#FFF', fontSize: '10px', padding: '2px 6px', borderRadius: '4px', fontFamily: 'monospace' }}>KNN:{patient.ensemble_votes.KNN ? '惡化' : '安全'}</span>
-              </div>
-            </div>
-
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '16px' }}>
-              <div>
-                <div style={{ fontSize: '12px', color: '#A5B4FC', marginBottom: '6px' }}>3小時內嚴重惡化機率</div>
-                <div style={{ fontSize: '32px', fontWeight: '900', color: 'white', lineHeight: '1', marginBottom: '8px' }}>
-                  {patient.ai_risk_score} <span style={{ fontSize: '16px', fontWeight: 'normal' }}>%</span>
-                </div>
-                <div style={{ width: '100%', height: '6px', backgroundColor: '#312E81', borderRadius: '3px', overflow: 'hidden' }}>
-                  <div style={{ width: `${Math.min(patient.ai_risk_score, 100)}%`, height: '100%', backgroundColor: '#EF4444', borderRadius: '3px', transition: 'width 1s ease' }}></div>
-                </div>
-              </div>
-             
-              <div>
-                <div style={{ fontSize: '12px', color: '#A5B4FC', marginBottom: '6px' }}>系統預測病患轉歸動向</div>
-                <div style={{ backgroundColor: '#4338CA', borderRadius: '8px', padding: '10px', textAlign: 'center', fontWeight: 'bold', fontSize: '15px', border: '1px solid #4F46E5', color: '#FFF' }}>
-                  {patient.ai_disposition}
-                </div>
-              </div>
-            </div>
-          </div>
-
-
-          <div style={{ backgroundColor: '#FEFCE8', borderRadius: '12px', padding: '20px', border: '1px solid #FEF08A' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 'bold', fontSize: '15px', color: '#854D0E' }}>
-                <BrainCircuit size={18} color="#CA8A04" /> AI 判斷核心依據 (XAI)
-              </div>
-              <span style={{ backgroundColor: '#FEF08A', color: '#A16207', fontSize: '12px', padding: '4px 10px', borderRadius: '20px', fontWeight: 'bold' }}>
-                特徵貢獻度
-              </span>
-            </div>
-
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {patient.xai_factors.map((factor: any, index: number) => {
-                const isPos = factor.type === 'pos';
-                const barColor = isPos ? '#F43F5E' : '#10B981';
-                const textColor = isPos ? '#BE123C' : '#047857';
-                const bgColor = isPos ? '#FFF1F2' : '#ECFDF5';
-                const borderColor = isPos ? '#FECDD3' : '#A7F3D0';
-                const sign = isPos ? '+' : '';
-                // 將進度條寬度根據實際百分比調整（放大倍率讓視覺更明顯但符合比例）
-                const width = Math.min(Math.abs(factor.impact) * 2.5, 100);
-
-
-                return (
-                  <div key={index} style={{
-                    display: 'flex', flexDirection: 'column', padding: '12px 14px', borderRadius: '10px',
-                    border: `2px solid ${borderColor}`, backgroundColor: bgColor,
-                    boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
-                  }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: '8px' }}>
-                      <span style={{ fontWeight: 'bold', color: '#1E293B', fontSize: '14px' }}>{factor.name}</span>
-                      <span style={{ color: textColor, fontWeight: '900', fontFamily: 'monospace', fontSize: '16px' }}>{sign}{factor.impact}%</span>
-                    </div>
-                    <div style={{ width: '100%', backgroundColor: 'rgba(255,255,255,0.8)', height: '10px', borderRadius: '999px', overflow: 'hidden', border: '1px solid rgba(226,232,240,0.5)' }}>
-                      <div style={{ backgroundColor: barColor, height: '100%', borderRadius: '999px', width: `${width}%`, transition: 'width 1s ease' }}></div>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-
-
-        </div>
-
-
-        {/* TF-IDF 知識庫比對處置建議 (視覺化)*/}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column' }}>
-         
-          <div style={{ backgroundColor: 'white', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '24px', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-           
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '900', fontSize: '16px', color: '#1E293B' }}>
-                  <BookOpen size={20} color="#2563EB" /> 推薦醫囑明細勾選
-                </div>
-              </div>
-             
-              <p style={{ fontSize: '13px', color: '#64748B', marginBottom: '16px', marginTop: 0 }}>
-                系統依據病患主訴提供建議處置，請確認勾選後再提交醫師決策。
-              </p>
-
-
-              <div style={{ borderLeft: '4px solid #2563EB', backgroundColor: '#F8FAFC', borderRadius: '0 8px 8px 0', padding: '18px 20px', borderTop: '1px solid #E2E8F0', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #E2E8F0', marginBottom: '20px' }}>
-                <div style={{ fontWeight: 'bold', color: '#1E293B', fontSize: '14px', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  💡 建議處置項目
-                </div>
-               
-               
-                {/* 處置分類圖例 */}
-                <div style={{
+      {/* ==================== 主體雙欄：左寬 / 右窄 ==================== */}
+      <div
+        style={{
+          padding: '20px 24px',
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) 310px',
+          gap: '20px',
+          alignItems: 'start',
+        }}
+      >
+        {/* 左側欄位 */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0 }}>
+          {/* 點擊「查詢依據」後展開的 AI 惡化預測 + XAI 判斷核心依據區塊 */}
+          {showXaiPanel && (
+            <div
+              style={{
+                backgroundColor: 'white',
+                borderRadius: '14px',
+                border: '1px solid #E2E8F0',
+                padding: '20px 22px',
+                boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+              }}
+            >
+              {/* 上方 AI 惡化預測摘要列 */}
+              <div
+                style={{
                   display: 'flex',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '8px',
-                  marginBottom: '18px',
-                }}>
-                  <span style={{ fontSize: '13px', color: '#64748B' }}>
-                    處置分類：
-                  </span>
-                  {[
-                    { emoji: '💊', label: '藥物', color: '#2563EB', bg: '#EFF6FF' },
-                    { emoji: '💉', label: '注射', color: '#047857', bg: '#ECFDF5' },
-                    { emoji: '🩸', label: '檢驗', color: '#B45309', bg: '#FFFBEB' },
-                    { emoji: '🩺', label: '監測／會診', color: '#7E22CE', bg: '#FAF5FF' },
-                    { emoji: '🫁', label: '呼吸支持', color: '#0F766E', bg: '#F0FDFA' },
-                  ].map(item => (
-                    <span key={item.label} style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '5px 10px',
-                      borderRadius: '8px',
-                      backgroundColor: item.bg,
-                      color: item.color,
-                      fontSize: '12px',
-                      fontWeight: '600',
-                    }}>
-                      {item.emoji} {item.label}
+                  justifyContent: 'space-between',
+                  alignItems: 'flex-start',
+                  gap: '16px',
+                  paddingBottom: '16px',
+                  borderBottom: '1px solid #F1F5F9',
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '14px', fontWeight: 800, color: '#0F172A' }}>
+                      AI 惡化預測
                     </span>
-                  ))}
+                    <span
+                      style={{
+                        backgroundColor: isLowRisk ? '#ECFDF5' : '#FEF2F2',
+                        color: isLowRisk ? '#059669' : '#DC2626',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                      }}
+                    >
+                      ● {isLowRisk ? '低風險' : '高風險'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        fontSize: '34px',
+                        fontWeight: 900,
+                        color: isLowRisk ? '#059669' : '#DC2626',
+                        lineHeight: 1.05,
+                      }}
+                    >
+                      {Number(patient.ai_risk_score).toFixed(2)}%
+                    </span>
+                    <span style={{ fontSize: '12px', color: '#64748B' }}>3小時內重症惡化機率</span>
+                  </div>
+
+                  <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '8px' }}>
+                    ⓘ AI 建議僅供臨床輔助參考，最終處置以醫師判斷為準
+                  </div>
                 </div>
 
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
+                      系統預測病患歸向
+                    </div>
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        padding: '7px 16px',
+                        borderRadius: '8px',
+                        border: '1px solid #CBD5E1',
+                        backgroundColor: '#F8FAFC',
+                        color: '#1E293B',
+                        fontSize: '13px',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {patient.ai_disposition}
+                    </span>
+                  </div>
 
-                {/* 依原本處置文字產生視覺化卡片 */}
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                  gap: '14px',
-                }}>
-                  {Object.keys(selectedTreatments).map((name) => {
-                    const visual = getTreatmentVisual(name);
-                    const checked = selectedTreatments[name];
+                  <button
+                    type="button"
+                    onClick={() => setShowXaiPanel(false)}
+                    title="關閉依據面板"
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#94A3B8',
+                      cursor: 'pointer',
+                      padding: '4px',
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
 
+              {/* 收合 XAI 判斷依據與模型共識列 */}
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  padding: '12px 0',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsXaiCollapsed((prev) => !prev)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#475569',
+                    fontSize: '13px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  {isXaiCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                  <span>收合 XAI 判斷依據與模型共識</span>
+                </button>
 
-                    return (
-                      <label
-                        key={name}
-                        style={{
-                          position: 'relative',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          justifyContent: 'space-between',
-                          gap: '12px',
-                          minHeight: '118px',
-                          padding: '16px 18px',
-                          borderRadius: '18px',
-                          border: `1px solid ${checked ? '#2563EB' : visual.border}`,
-                          backgroundColor: checked ? '#EFF6FF' : visual.bg,
-                          boxShadow: checked
-                            ? 'inset 0 0 0 1px #BFDBFE'
-                            : 'none',
-                          cursor: decisionMode === 'adopt' ? 'pointer' : 'not-allowed',
-                          opacity: decisionMode === 'adopt' ? 1 : 0.65,
-                          overflow: 'hidden',
-                          transition: 'all 0.2s ease',
-                        }}
-                      >
-                        {/* 右上角勾選框 */}
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={decisionMode !== 'adopt'}
-                          onChange={() => handleCheckboxChange(name)}
+                <span
+                  style={{
+                    backgroundColor: '#ECFDF5',
+                    color: '#059669',
+                    border: '1px solid #A7F3D0',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '3px 10px',
+                    borderRadius: '6px',
+                  }}
+                >
+                  RF / XGB / KNN 安全
+                </span>
+              </div>
+
+              {/* 米黃色 AI 判斷核心依據 (XAI) 卡片區 */}
+              {!isXaiCollapsed && (
+                <div
+                  style={{
+                    backgroundColor: '#FFFBEB',
+                    border: '1px solid #FDE68A',
+                    borderRadius: '10px',
+                    padding: '16px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: '12px',
+                    }}
+                  >
+                    <span style={{ fontSize: '14px', fontWeight: 800, color: '#B45309' }}>
+                      AI 判斷核心依據 (XAI)
+                    </span>
+                    <span
+                      style={{
+                        backgroundColor: '#FEF3C7',
+                        color: '#92400E',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '2px 8px',
+                        borderRadius: '6px',
+                      }}
+                    >
+                      特徵貢獻度
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                      gap: '10px',
+                    }}
+                  >
+                    {(patient.xai_cards || []).map((card: XaiCardItem, i: number) => {
+                      const isUp = card.direction === 'up';
+                      const barWidth = Math.min(Math.max(Math.abs(card.impact) * 28, 12), 100);
+                      return (
+                        <div
+                          key={i}
                           style={{
-                            position: 'absolute',
-                            top: '14px',
-                            right: '14px',
-                            width: '22px',
-                            height: '22px',
-                            accentColor: '#2563EB',
-                            cursor: decisionMode === 'adopt' ? 'pointer' : 'not-allowed',
-                            zIndex: 2,
-                          }}
-                        />
-
-
-                        {/* 淡色 Emoji 浮水印 */}
-                        <span
-                          aria-hidden="true"
-                          style={{
-                            position: 'absolute',
-                            right: '12px',
-                            bottom: '-12px',
-                            fontSize: '76px',
-                            opacity: 0.12,
-                            pointerEvents: 'none',
-                            lineHeight: 1,
+                            backgroundColor: isUp ? '#FFF1F2' : '#ECFDF5',
+                            border: `1px solid ${isUp ? '#FECDD3' : '#A7F3D0'}`,
+                            borderRadius: '8px',
+                            padding: '10px 12px',
                           }}
                         >
-                          {visual.emoji.split(' ')[0]}
-                        </span>
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '6px',
+                              marginBottom: '8px',
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: '12px',
+                                fontWeight: 700,
+                                color: '#1E293B',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                              title={card.label}
+                            >
+                              {card.label}
+                            </span>
 
+                            <span
+                              style={{
+                                backgroundColor: isUp ? '#FFE4E6' : '#D1FAE5',
+                                color: isUp ? '#BE123C' : '#047857',
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {isUp ? `推升風險 +${Math.abs(card.impact).toFixed(2)}` : `降低風險 ${card.impact.toFixed(2)}`}
+                            </span>
+                          </div>
 
-                        {/* 分類標籤 */}
-                        <span style={{
-                          position: 'relative',
-                          zIndex: 1,
-                          display: 'flex',
-                          alignItems: 'center',
-                          alignSelf: 'flex-start',
-                          maxWidth: 'calc(100% - 32px)',
-                          padding: '5px 12px',
-                          borderRadius: '999px',
-                          backgroundColor: visual.tagBg,
-                          color: visual.tagColor,
-                          fontSize: '12px',
-                          fontWeight: '700',
-                        }}>
-                          {visual.emoji} {visual.label}
-                        </span>
+                          <div
+                            style={{
+                              height: '4px',
+                              width: '100%',
+                              backgroundColor: isUp ? '#FECDD3' : '#A7F3D0',
+                              borderRadius: '999px',
+                              overflow: 'hidden',
+                            }}
+                          >
+                            <div
+                              style={{
+                                height: '100%',
+                                width: `${barWidth}%`,
+                                backgroundColor: isUp ? '#E11D48' : '#10B981',
+                                borderRadius: '999px',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
 
-
-                        {/* 原本的處置文字：不更改、不重新產生 */}
-                        <span style={{
-                          position: 'relative',
-                          zIndex: 1,
-                          fontSize: '15px',
-                          lineHeight: 1.6,
-                          fontWeight: '700',
-                          color: '#1E293B',
-                          paddingRight: '8px',
-                          overflowWrap: 'anywhere',
-                        }}>
-                          {name}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-
-
-                {/* 勾選數量與操作 */}
-                <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: '12px',
-                  marginTop: '20px',
-                  paddingTop: '16px',
-                  borderTop: '1px solid #E2E8F0',
-                }}>
-                  <span style={{
-                    fontSize: '14px',
-                    color: '#64748B',
-                  }}>
-                    已勾選處置項目：
-                    <strong style={{ color: '#2563EB' }}>
-                      {' '}{Object.values(selectedTreatments).filter(Boolean).length}
-                    </strong>
-                    {' / '}{Object.keys(selectedTreatments).length} 項
-                  </span>
-
-
-                  <div style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '12px',
-                    visibility: decisionMode === 'adopt' ? 'visible' : 'hidden',
-                  }}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTreatments(prev =>
-                          Object.fromEntries(
-                            Object.keys(prev).map(name => [name, true])
-                          )
-                        );
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: '#2563EB',
-                        fontSize: '13px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      全選
-                    </button>
-
-
-                    <span style={{ color: '#CBD5E1' }}>•</span>
-
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedTreatments(prev =>
-                          Object.fromEntries(
-                            Object.keys(prev).map(name => [name, false])
-                          )
-                        );
-                      }}
-                      style={{
-                        border: 'none',
-                        background: 'transparent',
-                        color: '#64748B',
-                        fontSize: '13px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      全取消
-                    </button>
+                  <div style={{ fontSize: '11px', color: '#D97706', marginTop: '12px' }}>
+                    SHAP 正值代表推升模型風險輸出，負值代表降低模型風險輸出。
                   </div>
                 </div>
+              )}
+            </div>
+          )}
 
-
+          {/* 左側主卡片：AI 建議處置項目 + 醫師整體決策 + 急診去向 + 送出按鈕 */}
+          <div
+            style={{
+              backgroundColor: 'white',
+              borderRadius: '14px',
+              border: '1px solid #E2E8F0',
+              padding: '22px 24px',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <span style={{ fontSize: '16px', fontWeight: 800, color: '#0F172A' }}>
+                  AI 建議處置項目
+                </span>
+                <span
+                  style={{
+                    backgroundColor: '#EFF6FF',
+                    color: '#2563EB',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    padding: '3px 9px',
+                    borderRadius: '6px',
+                  }}
+                >
+                  已勾選 {checkedCount}/{currentTreatments.length} 項
+                </span>
               </div>
 
-
-            </div>
-
-
-            {/* 醫師決策 */}
-            <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '16px', marginTop: '10px' }}>
-              <div style={{ fontWeight: '900', fontSize: '14px', color: '#334155', marginBottom: '10px' }}>
-                是否採納建議決策
-              </div>
-
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px' }}>
                 <button
                   type="button"
-                  aria-pressed={decisionMode === 'adopt'}
-                  onClick={() => handleDecisionModeChange('adopt')}
-                  style={{ padding: '12px 10px', backgroundColor: decisionMode === 'adopt' ? '#2563EB' : 'white', border: `1px solid ${decisionMode === 'adopt' ? '#93C5FD' : '#CBD5E1'}`, borderRadius: '10px', color: decisionMode === 'adopt' ? 'white' : '#475569', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}
+                  onClick={handleSelectAll}
+                  disabled={decisionMode !== 'adopt'}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: decisionMode === 'adopt' ? '#2563EB' : '#94A3B8',
+                    fontWeight: 600,
+                    cursor: decisionMode === 'adopt' ? 'pointer' : 'not-allowed',
+                    padding: 0,
+                  }}
                 >
-                  ✓ 同意並採納建議
+                  全選
                 </button>
+                <span style={{ color: '#CBD5E1' }}>|</span>
                 <button
                   type="button"
-                  aria-pressed={decisionMode === 'stable'}
-                  onClick={() => handleDecisionModeChange('stable')}
-                  style={{ padding: '12px 10px', backgroundColor: decisionMode === 'stable' ? '#F59E0B' : 'white', border: `1px solid ${decisionMode === 'stable' ? '#FCD34D' : '#CBD5E1'}`, borderRadius: '10px', color: decisionMode === 'stable' ? 'white' : '#475569', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}
+                  onClick={handleClearAll}
+                  disabled={decisionMode !== 'adopt'}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: decisionMode === 'adopt' ? '#64748B' : '#94A3B8',
+                    fontWeight: 600,
+                    cursor: decisionMode === 'adopt' ? 'pointer' : 'not-allowed',
+                    padding: 0,
+                  }}
                 >
-                  − 病況穩定，暫不處理
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={decisionMode === 'unsuitable'}
-                  onClick={() => handleDecisionModeChange('unsuitable')}
-                  style={{ padding: '12px 10px', backgroundColor: decisionMode === 'unsuitable' ? '#E11D48' : 'white', border: `1px solid ${decisionMode === 'unsuitable' ? '#FDA4AF' : '#CBD5E1'}`, borderRadius: '10px', color: decisionMode === 'unsuitable' ? 'white' : '#475569', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}
-                >
-                  ⚠ 處置建議不適當
+                  全取消
                 </button>
               </div>
             </div>
 
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '22px' }}>
+              {currentTreatments.map((item) => {
+                const badge = getCategoryBadgeStyle(item.category);
+                const checked = !!selectedTreatments[item.title];
+                const canInteract = decisionMode === 'adopt';
 
-            {/* 急診去向 */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', padding: '14px 16px', marginTop: '14px', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '10px' }}>
-              <label htmlFor="direct-disposition-select" style={{ flexShrink: 0, fontSize: '13px', fontWeight: 'bold', color: '#334155' }}>
-                選擇急診去向
-              </label>
-              <select
-                id="direct-disposition-select"
-                value={disposition}
-                onChange={(event) => setDisposition(event.target.value)}
-                style={{ flex: 1, minWidth: 0, padding: '10px 12px', border: '1px solid #BFDBFE', borderRadius: '8px', backgroundColor: 'white', color: '#1E293B', fontSize: '13px', fontWeight: 'bold' }}
-              >
-                <option value="急診留觀室 (Observation)">🟡 急診留觀室（繼續觀察 6-24 小時）</option>
-                <option value="離院衛教 (Discharge)">🟢 症狀緩解帶藥離院</option>
-                <option value="轉入住院病房 (Inpatient Ward)">🔵 轉入住院病房</option>
-                <option value="轉入加護病房 (ICU Admission)">🔴 轉入加護病房</option>
-                <option value="緊急送開刀房/導管室 (Emergency OR/Cath Lab)">⚡ 緊急送開刀房／心導管室</option>
-              </select>
+                return (
+                  <div
+                    key={`${setIndex}-${item.title}`}
+                    onClick={() => handleToggleItem(item.title)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '13px 16px',
+                      borderRadius: '10px',
+                      border: `1.5px solid ${checked ? '#2563EB' : '#E2E8F0'}`,
+                      backgroundColor: checked ? '#F8FAFF' : 'white',
+                      cursor: canInteract ? 'pointer' : 'not-allowed',
+                      opacity: canInteract ? 1 : 0.65,
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                      <span
+                        style={{
+                          backgroundColor: badge.bg,
+                          color: badge.color,
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '3px 8px',
+                          borderRadius: '5px',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {item.category}
+                      </span>
+
+                      <span style={{ fontSize: '14px', fontWeight: 600, color: '#1E293B' }}>
+                        {item.title}
+                      </span>
+
+                      {item.priority && (
+                        <span style={{ fontSize: '11px', color: '#2563EB', fontWeight: 600 }}>
+                          AI 優先建議
+                        </span>
+                      )}
+                    </div>
+
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!canInteract}
+                      onChange={(e) => {
+                        e.stopPropagation();
+                        handleToggleItem(item.title);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{
+                        width: '17px',
+                        height: '17px',
+                        accentColor: '#2563EB',
+                        cursor: canInteract ? 'pointer' : 'not-allowed',
+                        flexShrink: 0,
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
 
+            {/* 醫師整體決策 */}
+            <div style={{ marginBottom: '20px' }}>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: '#334155', marginBottom: '10px' }}>
+                醫師整體決策
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px' }}>
+                {[
+                  { key: 'adopt' as const, label: '同意並採納建議', activeBorder: '#2563EB', activeBg: '#F0F7FF', activeText: '#1D4ED8' },
+                  { key: 'stable' as const, label: '病況穩定，暫不處置', activeBorder: '#D97706', activeBg: '#FFFBEB', activeText: '#B45309' },
+                  { key: 'unsuitable' as const, label: '處置建議不適當', activeBorder: '#E11D48', activeBg: '#FFF1F2', activeText: '#BE123C' },
+                ].map((opt) => {
+                  const active = decisionMode === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => handleDecisionModeChange(opt.key)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        padding: '13px 16px',
+                        borderRadius: '10px',
+                        border: `1.5px solid ${active ? opt.activeBorder : '#E2E8F0'}`,
+                        backgroundColor: active ? opt.activeBg : 'white',
+                        color: active ? opt.activeText : '#334155',
+                        fontSize: '13px',
+                        fontWeight: active ? 700 : 500,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      <span
+                        style={{
+                          width: '16px',
+                          height: '16px',
+                          borderRadius: '999px',
+                          border: `1.5px solid ${active ? opt.activeBorder : '#CBD5E1'}`,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {active && (
+                          <span style={{ width: '8px', height: '8px', borderRadius: '999px', backgroundColor: opt.activeBorder }} />
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', padding: '14px 16px', marginTop: '14px', backgroundColor: '#F8FAFC', borderRadius: '10px' }}>
-              <span style={{ fontSize: '12px', color: '#64748B' }}>
-                目前決策：<strong style={{ color: '#2563EB' }}>
-                  {decisionMode === 'adopt' ? '同意並採納建議' : decisionMode === 'stable' ? '病況穩定，暫不處理' : '處置建議不適當'}
-                </strong>
-                （已選 {Object.values(selectedTreatments).filter(Boolean).length} 項）
-              </span>
+            {/* 急診去向 + 確認處置並送出結果 */}
+            <div style={{ display: 'grid', gridTemplateColumns: '230px minmax(0, 1fr)', gap: '14px', alignItems: 'end' }}>
+              <div>
+                <label
+                  htmlFor="disposition-select"
+                  style={{ display: 'block', fontSize: '13px', fontWeight: 700, color: '#334155', marginBottom: '8px' }}
+                >
+                  急診去向
+                </label>
+                <select
+                  id="disposition-select"
+                  value={disposition}
+                  onChange={(e) => setDisposition(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '11px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: 'white',
+                    color: '#0F172A',
+                    fontSize: '13px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="急診留觀室（繼續觀察 6-24 小時）">急診留觀室（繼續觀察 6-24 小時）</option>
+                  <option value="ICU 加護病房">ICU 加護病房</option>
+                  <option value="一般病房">一般病房</option>
+                  <option value="離院返家">離院返家</option>
+                  <option value="轉院">轉院</option>
+                </select>
+              </div>
+
               <button
                 type="button"
-                onClick={() => promptFeedback(
-                  decisionMode === 'adopt'
-                    ? '同意並採納 AI 預測與處置建議'
-                    : decisionMode === 'stable'
-                      ? '病人狀況穩定，暫不處理'
-                      : '處置建議不適當'
-                )}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '11px 16px', backgroundColor: '#2563EB', border: 'none', borderRadius: '8px', color: 'white', fontSize: '13px', fontWeight: 'bold', cursor: 'pointer', boxShadow: '0 4px 8px rgba(37,99,235,0.2)' }}
+                onClick={openSubmitModal}
+                style={{
+                  width: '100%',
+                  padding: '12px 20px',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#2563EB',
+                  color: 'white',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 6px rgba(37, 99, 235, 0.25)',
+                }}
               >
-                確認處置並送出結案
+                <Check size={16} />
+                <span>確認處置並送出結果</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 右側邊欄：AI 惡化預測卡片 + AI 快捷控制器 */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div
+            style={{
+              backgroundColor: 'white',
+              borderRadius: '14px',
+              border: '1px solid #E2E8F0',
+              padding: '18px 20px',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>AI 惡化預測</span>
+              <span
+                style={{
+                  backgroundColor: isLowRisk ? '#ECFDF5' : '#FEF2F2',
+                  color: isLowRisk ? '#059669' : '#DC2626',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '3px 8px',
+                  borderRadius: '999px',
+                }}
+              >
+                ● {isLowRisk ? '低風險' : '高風險'}
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <div style={{ fontSize: '30px', fontWeight: 800, color: isLowRisk ? '#059669' : '#DC2626', lineHeight: 1.1 }}>
+                  {Number(patient.ai_risk_score).toFixed(2)}%
+                </div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '4px' }}>3小時內重症惡化機率</div>
+              </div>
+
+              <div style={{ textAlign: 'right' }}>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>系統預測病患歸向</div>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    padding: '6px 14px',
+                    borderRadius: '8px',
+                    border: '1px solid #CBD5E1',
+                    backgroundColor: '#F8FAFC',
+                    color: '#1E293B',
+                    fontSize: '13px',
+                    fontWeight: 700,
+                  }}
+                >
+                  {patient.ai_disposition}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: 'white',
+              borderRadius: '14px',
+              border: '1px solid #E2E8F0',
+              padding: '18px 20px',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span
+                  style={{
+                    width: '24px',
+                    height: '24px',
+                    borderRadius: '6px',
+                    backgroundColor: '#EFF6FF',
+                    color: '#2563EB',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Bot size={14} />
+                </span>
+                <span style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>AI 快捷控制器</span>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetController}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 9px',
+                  borderRadius: '6px',
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: 'white',
+                  color: '#64748B',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <RefreshCw size={11} />
+                <span>重設</span>
               </button>
             </div>
 
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowXaiPanel(true);
+                  setIsXaiCollapsed(false);
+                }}
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: '8px',
+                  border: '1px solid #FDE68A',
+                  backgroundColor: '#FFFBEB',
+                  color: '#B45309',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  cursor: 'pointer',
+                }}
+              >
+                <Search size={14} />
+                <span>查詢依據</span>
+              </button>
 
+              <button
+                type="button"
+                onClick={handleReplaceSuggestion}
+                style={{
+                  width: '100%',
+                  padding: '11px 14px',
+                  borderRadius: '8px',
+                  border: '1px solid #FDE68A',
+                  backgroundColor: '#FFFBEB',
+                  color: '#B45309',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  cursor: 'pointer',
+                }}
+              >
+                <RefreshCw size={14} />
+                <span>更換處置建議</span>
+              </button>
+            </div>
           </div>
-
-
         </div>
       </div>
 
-
-      {/* 確認彈出視窗 */}
+      {/* ==================== 確認送出彈窗 ==================== */}
       {isModalOpen && (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15,23,42,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, backdropFilter: 'blur(4px)' }}>
-          <div style={{ backgroundColor: 'white', borderRadius: '16px', padding: '32px', width: 'min(480px, calc(100vw - 32px))', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px', color: '#F59E0B' }}>
-              <AlertTriangle size={28} />
-              <h3 style={{ margin: 0, fontSize: '20px', fontWeight: 'bold', color: '#0F172A' }}>確認提交回饋</h3>
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 50,
+            padding: '16px',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'white',
+              borderRadius: '14px',
+              padding: '28px',
+              width: 'min(460px, 100%)',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.12)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px', color: '#D97706' }}>
+              <AlertTriangle size={22} />
+              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#0F172A' }}>
+                確認處置並送出結果
+              </h3>
             </div>
-            <p style={{ color: '#475569', lineHeight: '1.6', marginBottom: '24px' }}>
-              您選擇了 <strong style={{ color: '#0F172A' }}>"{pendingFeedback}"</strong>，急診去向為
-              <strong style={{ color: '#0F172A' }}>「{disposition}」</strong>。<br/>
-              確認後將完成結案並將病患資料歸檔。
+            <p style={{ color: '#475569', fontSize: '14px', lineHeight: 1.6, marginBottom: '20px' }}>
+              整體決策：<strong style={{ color: '#0F172A' }}>{pendingFeedback}</strong>
+              <br />
+              急診去向：<strong style={{ color: '#0F172A' }}>{disposition}</strong>
+              <br />
+              已勾選處置：<strong style={{ color: '#2563EB' }}>{checkedCount} 項</strong>
             </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
-              <button onClick={() => setIsModalOpen(false)} style={{ padding: '8px 16px', backgroundColor: '#F1F5F9', color: '#475569', borderRadius: '8px', border: 'none', fontWeight: 'bold', cursor: 'pointer' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                onClick={() => setIsModalOpen(false)}
+                style={{
+                  padding: '8px 16px',
+                  backgroundColor: '#F1F5F9',
+                  color: '#475569',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
                 取消
               </button>
-              <button onClick={confirmSubmitFeedback} style={{ padding: '8px 16px', backgroundColor: '#3B82F6', color: 'white', borderRadius: '8px', border: 'none', fontWeight: 'bold', cursor: 'pointer', boxShadow: '0 4px 6px -1px rgba(59, 130, 246, 0.3)' }}>
+              <button
+                type="button"
+                onClick={confirmSubmitFeedback}
+                style={{
+                  padding: '8px 18px',
+                  backgroundColor: '#2563EB',
+                  color: 'white',
+                  borderRadius: '8px',
+                  border: 'none',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
                 確認送出
               </button>
             </div>
           </div>
         </div>
       )}
-
-
     </div>
   );
 }

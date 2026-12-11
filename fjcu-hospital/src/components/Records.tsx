@@ -1,319 +1,703 @@
-import { useState } from 'react';
+/* 病例 - 預設整寬表格，點選病患後切換為左清單 + 右處置紀錄詳情雙欄 */
+
+import { useEffect, useMemo, useState } from 'react';
 import { useProcessedPatients } from '../context/useProcessedPatients';
 
 
-// 1. 建立假資料
-const mockRecords = [
-  {
-    id: 1,
-    time: '2026/07/28 14:20',
-    visitNo: 'MRN-20260728-1022',
-    name: '陳大雄 (男, 45)',
-    recordNo: 'P100293',
-    idNumber: 'A123456789',
-    complaint: '胸口劇烈壓迫感伴隨冷汗',
-    triageLevel: '第 2 級 - 危急',
-    triageRule: '[A0301] 中度呼吸徵象異常或 SpO2 92-94% [N0402] 急性中度頭痛伴隨發燒 (Temp > 38.5°C)',
-    triageColor: '#C2410C',
-    triageBg: '#FFEDD5',    
-    triageBorder: '#FDBA74',
-    nurse: '黃曉萱',
-    vitals: { temp: '38.8', hr: '108', spo2: '94', rr: '22', bp: '135/85', bs: '110', gcs: 'E4V5M6', pain: '6' }
-  },
-  {
-    id: 2,
-    time: '2026/07/28 13:10',
-    visitNo: 'MRN-20260728-0911',
-    name: '林美玲 (女, 62)',
-    recordNo: 'P892011',
-    idNumber: 'F223456789',
-    complaint: '跌倒左手關節腫脹變形',
-    triageLevel: '第 3 級 - 緊急',
-    triageRule: '[A0401] 輕度呼吸徵象異常 [N0501] 肢體疑似骨折',
-    triageColor: '#B45309',
-    triageBg: '#FEF3C7',
-    triageBorder: '#FCD34D',
-    nurse: '孫語謙',
-    vitals: { temp: '36.5', hr: '88', spo2: '98', rr: '18', bp: '120/80', bs: '95', gcs: 'E4V5M6', pain: '4' }
-  },
-];
 
-type MockRecord = (typeof mockRecords)[number];
+interface RecordDetailItem {
+  id: string;
+  name: string;
+  gender: string;
+  age: number | string;
+  medicalRecordNo: string;
+  triageLevel: number | string;
+  complaint: string;
+  arrivalTime: string;
+  completedTime: string;
+  decision: string;
+  disposition: string;
+  doctorNote: string;
+  doctorName: string;
+  riskPercent: number;
+  aiDispositionLabel: string;
+  treatments: { category: string; title: string }[];
+  vitals: {
+    t: string | number;
+    hr: string | number;
+    rr: string | number;
+    sbp: string | number;
+    dbp: string | number;
+    spo2: string | number;
+  };
+}
+   
+
+function formatShortListDate(dateStr: string): string {
+  const match = dateStr.match(/(\d{1,2})[-/](\d{1,2})\s+(\d{1,2}:\d{2})/);
+  if (match) {
+    return `${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')} ${match[3]}`;
+  }
+  return '12-11 20:37';
+}
 
 export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
   const { processedPatients } = useProcessedPatients();
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [selectedPatient, setSelectedPatient] = useState<MockRecord | null>(null);
-  const [modalMode, setModalMode] = useState<'view' | 'edit'>('view');
 
+  const [records, setRecords] = useState<RecordDetailItem[]>([]);
+  // 預設 null：先呈現整寬表格，點選任一列後才變為左右雙欄
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [isEditing, setIsEditing] = useState(false);
+  const [editNote, setEditNote] = useState('');
+  const [editDisposition, setEditDisposition] = useState('');
 
-  const handleOpenModal = (patient: MockRecord, mode: 'view' | 'edit') => {
-    setSelectedPatient(patient);
-    setModalMode(mode);
-    setIsModalOpen(true);
+  const pageSize = 8;
+
+ useEffect(() => {
+    setRecords([]);
+  }, [processedPatients]);
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        String(r.medicalRecordNo).toLowerCase().includes(q) ||
+        r.complaint.toLowerCase().includes(q)
+    );
+  }, [records, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const pagedRecords = filteredRecords.slice((page - 1) * pageSize, page * pageSize);
+
+  const selectedRecord = useMemo(
+    () => records.find((r) => r.id === selectedId) || null,
+    [records, selectedId]
+  );
+
+  const handleSelectRecord = (rec: RecordDetailItem) => {
+    setSelectedId(rec.id);
+    setIsEditing(false);
+    setEditNote(rec.doctorNote || '');
+    setEditDisposition(rec.disposition);
   };
 
-
-  const handleCloseModal = () => {
-    setIsModalOpen(false);
-    setSelectedPatient(null);
+  const handleSaveEdit = () => {
+    if (!selectedRecord) return;
+    setRecords((prev) =>
+      prev.map((r) =>
+        r.id === selectedRecord.id
+          ? { ...r, doctorNote: editNote, disposition: editDisposition }
+          : r
+      )
+    );
+    setIsEditing(false);
   };
-
 
   return (
-    <div style={{ padding: '24px', color: isDarkMode ? 'white' : '#333', position: 'relative', height: '100%' }}>
-     
-      {/* 頂部標題與搜尋區塊 */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
-        <h2 style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
-          <span style={{ color: '#2563EB' }}></span> 急診檢傷歷史病歷紀錄
+    <div
+      style={{
+        padding: '20px 24px',
+        backgroundColor: isDarkMode ? '#0F172A' : '#F8FAFC',
+        minHeight: '100%',
+        fontFamily: 'sans-serif',
+      }}
+    >
+      {/* 頁面標題與說明 */}
+      <div style={{ marginBottom: '16px' }}>
+        <h2
+          style={{
+            margin: 0,
+            fontSize: '20px',
+            fontWeight: 800,
+            color: isDarkMode ? '#F8FAFC' : '#0F172A',
+          }}
+        >
+          病例
         </h2>
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <p style={{ margin: '4px 0 0', fontSize: '12px', color: '#64748B' }}>
+          已完成急診處置的病患紀錄，點選任一列可查看完整處置內容。
+        </p>
+      </div>
+
+      {/* 未點選病患：整寬表格；已點選病患：左右雙欄 */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: selectedRecord ? '340px minmax(0, 1fr)' : 'minmax(0, 1fr)',
+          gap: '18px',
+          alignItems: 'start',
+        }}
+      >
+        {/* 左側卡片：未選中時為完整橫向表格；選中後變為左側精簡清單 */}
+        <div
+          style={{
+            backgroundColor: isDarkMode ? '#1E293B' : 'white',
+            borderRadius: '12px',
+            border: '1px solid #E2E8F0',
+            padding: '14px',
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+          }}
+        >
           <input
             type="text"
-            placeholder="搜尋病患姓名、身分證號、病歷號..."
-            style={{ padding: '8px 16px', borderRadius: '20px', border: '1px solid #D1D5DB', width: '280px', outline: 'none', fontSize: '14px' }}
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setPage(1);
+            }}
+            placeholder="搜尋姓名或病歷號"
+            style={{
+              width: selectedRecord ? '100%' : '260px',
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+              padding: '8px 12px',
+              borderRadius: '8px',
+              border: '1px solid #CBD5E1',
+              fontSize: '13px',
+              marginBottom: '12px',
+              outline: 'none',
+            }}
           />
-          <button style={{ padding: '8px 16px', borderRadius: '20px', border: '1px solid #D1D5DB', backgroundColor: isDarkMode ? '#334155' : '#F3F4F6', color: isDarkMode ? 'white' : '#4B5563', cursor: 'pointer', fontSize: '14px', fontWeight: '500' }}>
-            僅看直入急救室/危急
-          </button>
-        </div>
-      </div>
 
-
-      <section style={{ marginBottom: '24px', padding: '20px', borderRadius: '10px', border: '1px solid #DBEAFE', backgroundColor: isDarkMode ? '#172554' : '#EFF6FF' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>
-          <div>
-            <h3 style={{ margin: 0, color: isDarkMode ? '#DBEAFE' : '#1E3A8A', fontSize: '16px' }}>醫師決策回饋歷史紀錄</h3>
-            <p style={{ margin: '4px 0 0', color: isDarkMode ? '#BFDBFE' : '#64748B', fontSize: '12px' }}>完成決策回饋的病患已從即時候診清單移除</p>
-          </div>
-          <span style={{ color: isDarkMode ? '#DBEAFE' : '#1D4ED8', fontWeight: 'bold', fontSize: '13px' }}>{processedPatients.length} 筆</span>
-        </div>
-        {processedPatients.length ? (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', backgroundColor: isDarkMode ? '#1E293B' : '#FFFFFF' }}>
-              <thead>
-                <tr style={{ textAlign: 'left', color: '#64748B', backgroundColor: isDarkMode ? '#334155' : '#F8FAFC' }}>
-                  {['完成時間', '病患', '病歷號', '檢傷', '主訴', '生命徵象', '醫師決策', '急診去向', '文字回饋', '已勾選處置'].map((heading) => (
-                    <th key={heading} style={{ padding: '10px 12px', fontSize: '12px', whiteSpace: 'nowrap' }}>{heading}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {[...processedPatients].sort((a, b) => b.processedAt.localeCompare(a.processedAt)).map((patient) => (
-                  <tr key={patient.patientId} style={{ borderTop: '1px solid #E2E8F0', color: isDarkMode ? '#E2E8F0' : '#334155' }}>
-                    <td style={{ padding: '11px 12px', whiteSpace: 'nowrap', fontSize: '12px' }}>{new Date(patient.processedAt).toLocaleString('zh-TW', { hour12: false })}</td>
-                    <td style={{ padding: '11px 12px', whiteSpace: 'nowrap', fontWeight: 'bold' }}>{patient.name}<div style={{ color: '#64748B', fontSize: '11px', fontWeight: 'normal' }}>{patient.gender} · {patient.age} 歲</div></td>
-                    <td style={{ padding: '11px 12px', whiteSpace: 'nowrap' }}>{patient.medicalRecordNo}</td>
-                    <td style={{ padding: '11px 12px', whiteSpace: 'nowrap' }}>第 {patient.triageLevel} 級</td>
-                    <td style={{ padding: '11px 12px', minWidth: '150px' }}>{patient.complaint}</td>
-                    <td style={{ padding: '11px 12px', minWidth: '180px', fontSize: '12px' }}>{patient.vitals ? Object.entries(patient.vitals).map(([label, value]) => `${label}: ${value}`).join(' · ') : '未提供'}</td>
-                    <td style={{ padding: '11px 12px', minWidth: '170px' }}>{patient.decision}</td>
-                    <td style={{ padding: '11px 12px', minWidth: '170px' }}>{patient.disposition || '未設定'}</td>
-                    <td style={{ padding: '11px 12px', minWidth: '160px' }}>{patient.doctorNote || '未填寫'}</td>
-                    <td style={{ padding: '11px 12px', minWidth: '160px' }}>{patient.treatments.length ? patient.treatments.join('、') : '無'}</td>
+          {!selectedRecord ? (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+                <thead>
+                  <tr
+                    style={{
+                      textAlign: 'left',
+                      color: '#64748B',
+                      borderBottom: '1px solid #E2E8F0',
+                      backgroundColor: '#F8FAFC',
+                    }}
+                  >
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>完成時間</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>病歷號</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>姓名</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>性別 / 年齡</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>檢傷級數</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>急診去向</th>
+                    <th style={{ padding: '11px 14px', fontWeight: 600 }}>醫師決策</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div style={{ padding: '20px 8px', color: '#64748B', fontSize: '13px', textAlign: 'center' }}>尚無已歸檔的醫師決策回饋</div>
-        )}
-      </section>
+                </thead>
+                <tbody>
+                  {pagedRecords.map((rec) => (
+                    <tr
+                      key={rec.id}
+                      onClick={() => handleSelectRecord(rec)}
+                      style={{
+                        borderBottom: '1px solid #F1F5F9',
+                        cursor: 'pointer',
+                        transition: 'background-color 0.15s ease',
+                      }}
+                    >
+                      <td style={{ padding: '14px', color: '#475569', whiteSpace: 'nowrap' }}>
+                        {rec.completedTime}
+                      </td>
+                      <td
+                        style={{
+                          padding: '14px',
+                          color: '#2563EB',
+                          fontFamily: 'monospace',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {rec.medicalRecordNo}
+                      </td>
+                      <td style={{ padding: '14px', fontWeight: 700, color: '#0F172A', whiteSpace: 'nowrap' }}>
+                        {rec.name}
+                      </td>
+                      <td style={{ padding: '14px', color: '#475569', whiteSpace: 'nowrap' }}>
+                        {rec.gender} / {rec.age}
+                      </td>
+                      <td style={{ padding: '14px', whiteSpace: 'nowrap' }}>
+                        <span
+                          style={{
+                            backgroundColor: '#FACC15',
+                            color: '#1E293B',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                            padding: '3px 10px',
+                            borderRadius: '999px',
+                          }}
+                        >
+                          級數 {rec.triageLevel}
+                        </span>
+                      </td>
+                      <td style={{ padding: '14px', color: '#334155', whiteSpace: 'nowrap' }}>
+                        {rec.disposition.split('（')[0]}
+                      </td>
+                      <td style={{ padding: '14px', color: '#334155', whiteSpace: 'nowrap' }}>
+                        {rec.decision}
+                      </td>
+                    </tr>
+                  ))}
 
-
-      {/* 病歷表格 */}
-      <div style={{ borderRadius: '8px', overflow: 'hidden', border: '1px solid #E5E7EB' }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', backgroundColor: isDarkMode ? '#1E293B' : 'white' }}>
-          <thead>
-            <tr style={{ borderBottom: '2px solid #E5E7EB', textAlign: 'left', backgroundColor: isDarkMode ? '#334155' : '#F9FAFB' }}>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>時間</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>就診號</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>姓名</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>病歷號</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>主訴</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>檢傷等級</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>檢傷護理師</th>
-              <th style={{ padding: '14px 16px', fontWeight: '600', color: '#6B7280' }}>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {mockRecords.map((record) => (
-              <tr key={record.id} style={{ borderBottom: '1px solid #E5E7EB' }}>
-                <td style={{ padding: '14px 16px' }}>{record.time.split(' ')[1]}</td>
-                <td style={{ padding: '14px 16px', color: '#2563EB' }}>{record.visitNo}</td>
-                <td style={{ padding: '14px 16px', fontWeight: 'bold' }}>{record.name}</td>
-                <td style={{ padding: '14px 16px' }}>{record.recordNo}</td>
-                <td style={{ padding: '14px 16px' }}>{record.complaint}</td>
-                <td style={{ padding: '14px 16px' }}>
-                  <span style={{ backgroundColor: record.triageBg, color: record.triageColor, padding: '6px 10px', borderRadius: '20px', fontSize: '0.85em', fontWeight: 'bold' }}>
-                    {record.triageLevel.split('-')[0]}
-                  </span>
-                </td>
-                <td style={{ padding: '14px 16px' }}>{record.nurse}</td>
-                <td style={{ padding: '14px 16px', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
-                  <span style={{ color: '#2563EB', cursor: 'pointer', marginRight: '12px' }} onClick={() => handleOpenModal(record, 'view')}>檢視</span>
-                  <span style={{ color: '#059669', cursor: 'pointer' }} onClick={() => handleOpenModal(record, 'edit')}>載入修改</span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-
-      {/* 彈出視窗 (Modal) */}
-      {isModalOpen && selectedPatient && (
-        <div style={{
-          position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh',
-          backgroundColor: 'rgba(0, 0, 0, 0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
-        }}>
-         
-          <div style={{
-            backgroundColor: 'white', width: '900px', maxHeight: '90vh', overflowY: 'auto',
-            borderRadius: '12px', boxShadow: '0 10px 25px rgba(0,0,0,0.2)', color: '#333'
-          }}>
-           
-            {/* Modal 頂部深色標題列 */}
-            <div style={{ backgroundColor: '#1E293B', color: 'white', padding: '12px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTopLeftRadius: '12px', borderTopRightRadius: '12px' }}>
-              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: '500', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                📄 天主教輔仁大學附設醫院 Nursing Assessment Record
-              </h3>
-              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                {/* 修改點 1：只有檢視模式才顯示下載與列印按鈕 */}
-                {modalMode === 'view' && (
-                  <>
-                    <button style={{ backgroundColor: '#3B82F6', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                       下載 Word 檔
-                    </button>
-                    <button style={{ backgroundColor: '#10B981', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '13px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      🖨️ 列印病歷
-                    </button>
-                  </>
-                )}
-                <button onClick={handleCloseModal} style={{ background: 'none', border: 'none', color: '#94A3B8', fontSize: '20px', cursor: 'pointer', marginLeft: '8px' }}>✖</button>
-              </div>
+                  {pagedRecords.length === 0 && (
+                    <tr>
+                      <td colSpan={7} style={{ padding: '24px', textAlign: 'center', color: '#94A3B8' }}>
+                        查無符合條件的病歷紀錄
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
             </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {pagedRecords.map((rec) => {
+                const isSelected = selectedRecord.id === rec.id;
+                return (
+                  <div
+                    key={rec.id}
+                    onClick={() => handleSelectRecord(rec)}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      border: `1px solid ${isSelected ? '#BFDBFE' : 'transparent'}`,
+                      backgroundColor: isSelected ? '#EFF6FF' : 'white',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                      gap: '8px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', minWidth: 0 }}>
+                      <span
+                        style={{
+                          backgroundColor: '#FACC15',
+                          color: '#1E293B',
+                          fontSize: '11px',
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: '5px',
+                          flexShrink: 0,
+                          marginTop: '2px',
+                        }}
+                      >
+                        {rec.triageLevel}級
+                      </span>
 
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '14px', fontWeight: 700, color: '#0F172A' }}>
+                            {rec.name}
+                          </span>
+                          <span style={{ fontSize: '11px', color: '#64748B' }}>
+                            {rec.gender} / {rec.age}
+                          </span>
+                          <span style={{ fontSize: '11px', color: '#2563EB', fontFamily: 'monospace' }}>
+                            {rec.medicalRecordNo}
+                          </span>
+                        </div>
 
-            {/* Modal 內容區 */}
-            <div style={{ padding: '32px 48px' }}>
-             
-              {/* 醫院表頭 */}
-              <div style={{ textAlign: 'center', marginBottom: '24px' }}>
-                <h2 style={{ margin: '0 0 4px 0', fontSize: '22px', letterSpacing: '2px', color: '#111827' }}>天主教輔仁大學附設醫院</h2>
-                <h3 style={{ margin: '0 0 4px 0', fontSize: '16px', color: '#1F2937' }}>急診護理評估與檢傷紀錄單</h3>
-                <p style={{ margin: 0, color: '#6B7280', fontSize: '13px', fontFamily: 'serif' }}>Nursing Assessment & Triage Record</p>
-              </div>
-
-
-              {/* 病患基本資料表 */}
-              <div style={{ borderTop: '1px solid #E5E7EB', borderBottom: '1px solid #E5E7EB', padding: '16px 0', marginBottom: '24px', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '16px 24px', fontSize: '14px' }}>
-                <div><strong>姓名:</strong> {selectedPatient.name.split(' ')[0]}</div>
-                <div><strong>病歷號:</strong> {selectedPatient.recordNo}</div>
-                <div><strong>身分證號:</strong> {selectedPatient.idNumber}</div>
-                <div><strong>就診號:</strong> {selectedPatient.visitNo}</div>
-                <div><strong>性別/年齡:</strong> {selectedPatient.name.split(' ')[1].replace(/[()]/g, '')}</div>
-                <div><strong>看診時間:</strong> {selectedPatient.time}</div>
-                <div><strong>來源:</strong> 急診</div>
-                <div><strong>大傷事件:</strong> 無</div>
-              </div>
-
-
-              {/* 一、病患主訴 */}
-              <h4 style={{ margin: '0 0 8px 0', color: '#111827', fontSize: '15px' }}>一、病患主訴 (Chief Complaint)</h4>
-              <div style={{ marginBottom: '24px' }}>
-                {modalMode === 'edit' ? (
-                  <textarea
-                    defaultValue={selectedPatient.complaint}
-                    style={{ width: '100%', border: '1px solid #CBD5E1', padding: '12px', borderRadius: '4px', minHeight: '60px', fontSize: '14px', fontFamily: 'inherit', resize: 'vertical', outlineColor: '#3B82F6', boxSizing: 'border-box' }}
-                  />
-                ) : (
-                  <div style={{ border: '1px solid #E5E7EB', padding: '12px', borderRadius: '4px', fontSize: '14px', minHeight: '44px' }}>
-                    {selectedPatient.complaint}
-                  </div>
-                )}
-              </div>
-
-
-              {/* 二、生命徵象 */}
-              <h4 style={{ margin: '0 0 8px 0', color: '#111827', fontSize: '15px' }}>二、生命徵象 (Vital Signs)</h4>
-              <div style={{ border: '1px solid #E5E7EB', padding: '16px', borderRadius: '4px', marginBottom: '24px', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '16px' }}>
-                {Object.entries({
-                  '體溫 (°C)': selectedPatient.vitals.temp,
-                  '脈搏 (次/分)': selectedPatient.vitals.hr,
-                  '血氧 SpO2 (%)': selectedPatient.vitals.spo2,
-                  '呼吸 (次/分)': selectedPatient.vitals.rr,
-                  '血壓 (mmHg)': selectedPatient.vitals.bp,
-                  '血糖 (mg/dL)': selectedPatient.vitals.bs,
-                  'GCS': selectedPatient.vitals.gcs,
-                  '疼痛指數 (分)': selectedPatient.vitals.pain
-                }).map(([label, value]) => {
-                  const cleanLabel = label.split(' ')[0];
-                  const unit = label.split(' ')[1] || '';
-                 
-                  return (
-                    <div key={label} style={{ fontSize: '14px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <strong style={{ color: '#374151' }}>{cleanLabel}:</strong>
-                      {modalMode === 'edit' ? (
-                        <input type="text" defaultValue={value} style={{ width: '60px', padding: '2px 4px', border: '1px solid #CBD5E1', borderRadius: '4px', fontSize: '14px' }} />
-                      ) : (
-                        <span>{value}</span>
-                      )}
-                      <span style={{ color: '#6B7280', fontSize: '13px' }}>{unit}</span>
+                        <div
+                          style={{
+                            fontSize: '11px',
+                            color: '#64748B',
+                            marginTop: '3px',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {rec.decision} · {rec.disposition.split('（')[0]}
+                        </div>
+                      </div>
                     </div>
-                  )
-                })}
-              </div>
 
-
-              {/* 三、檢傷分級判定 */}
-              <h4 style={{ margin: '0 0 8px 0', color: '#111827', fontSize: '15px' }}>三、TTAS 檢傷分級判定</h4>
-              <div style={{ backgroundColor: selectedPatient.triageBg, border: `1px solid ${selectedPatient.triageBorder}`, padding: '16px', borderRadius: '4px', marginBottom: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ flex: 1 }}>
-                  <h3 style={{ margin: '0 0 8px 0', color: selectedPatient.triageColor, fontSize: '16px' }}>判定等級：{selectedPatient.triageLevel}</h3>
-                  <p style={{ margin: 0, fontSize: '13px', color: selectedPatient.triageColor, opacity: 0.9 }}>
-                    匹配規則：{selectedPatient.triageRule}
-                  </p>
-                </div>
-                <div style={{ textAlign: 'right', fontSize: '12px', color: selectedPatient.triageColor, marginLeft: '16px' }}>
-                  <div>檢傷護理師：{selectedPatient.nurse}</div>
-                  <div>簽章日期：{selectedPatient.time.split(' ')[0]}</div>
-                </div>
-              </div>
-
-
-              {/* 修改點 2：底部按鈕區 - 根據模式改變佈局 */}
-              <div style={{
-                display: 'flex',
-                justifyContent: modalMode === 'edit' ? 'flex-end' : 'space-between',
-                alignItems: 'center', marginTop: '40px', paddingTop: '20px', borderTop: '1px solid #E5E7EB'
-              }}>
-                {/* 只有檢視模式才顯示派案選單 */}
-                {modalMode === 'view' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <label style={{ fontSize: '14px', color: '#374151', fontWeight: '500' }}>派案診別/醫師:</label>
-                    <select style={{ padding: '8px 12px', borderRadius: '4px', border: '1px solid #D1D5DB', fontSize: '14px', outline: 'none', width: '220px' }}>
-                      <option>急診內科 - 張醫師 (第一診)</option>
-                      <option>急診外科 - 李醫師 (第二診)</option>
-                    </select>
+                    <span style={{ fontSize: '11px', color: '#94A3B8', whiteSpace: 'nowrap' }}>
+                      {formatShortListDate(rec.completedTime)}
+                    </span>
                   </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 底部筆數與分頁 */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginTop: '14px',
+              paddingTop: '10px',
+              borderTop: '1px solid #F1F5F9',
+              fontSize: '11px',
+              color: '#94A3B8',
+            }}
+          >
+            <span>
+              共 {filteredRecords.length} 筆，第 {page}/{totalPages} 頁
+            </span>
+
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                type="button"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: 'white',
+                  color: page <= 1 ? '#CBD5E1' : '#475569',
+                  cursor: page <= 1 ? 'not-allowed' : 'pointer',
+                }}
+              >
+                上一頁
+              </button>
+              <button
+                type="button"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                style={{
+                  padding: '3px 8px',
+                  borderRadius: '5px',
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: 'white',
+                  color: page >= totalPages ? '#CBD5E1' : '#475569',
+                  cursor: page >= totalPages ? 'not-allowed' : 'pointer',
+                }}
+              >
+                下一頁
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 右欄：點選病患後才出現的處置紀錄詳情 */}
+        {selectedRecord && (
+          <div
+            style={{
+              backgroundColor: isDarkMode ? '#1E293B' : 'white',
+              borderRadius: '12px',
+              border: '1px solid #E2E8F0',
+              padding: '22px 26px',
+              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '16px',
+              }}
+            >
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#0F172A' }}>
+                處置紀錄詳情
+              </h3>
+
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {!isEditing ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditing(true);
+                      setEditNote(selectedRecord.doctorNote || '');
+                      setEditDisposition(selectedRecord.disposition);
+                    }}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '6px',
+                      border: '1px solid #BFDBFE',
+                      backgroundColor: '#EFF6FF',
+                      color: '#2563EB',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    編輯
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSaveEdit}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: '6px',
+                      border: 'none',
+                      backgroundColor: '#2563EB',
+                      color: 'white',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    儲存
+                  </button>
                 )}
-               
+
                 <button
-                  onClick={modalMode === 'edit' ? handleCloseModal : undefined}
-                  style={{ backgroundColor: '#059669', color: 'white', border: 'none', padding: '10px 24px', borderRadius: '4px', cursor: 'pointer', fontWeight: 'bold', fontSize: '15px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(null);
+                    setIsEditing(false);
+                  }}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    border: '1px solid #E2E8F0',
+                    backgroundColor: 'white',
+                    color: '#475569',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
                 >
-                  {modalMode === 'edit' ? '💾 儲存修改內容' : '確定傳送給醫師'}
+                  ✕ 關閉
                 </button>
               </div>
+            </div>
 
+            <div
+              style={{
+                backgroundColor: '#FFFBEB',
+                border: '1px solid #FDE68A',
+                borderRadius: '8px',
+                padding: '12px 16px',
+                marginBottom: '18px',
+              }}
+            >
+              <div style={{ fontSize: '11px', color: '#D97706', fontWeight: 700 }}>檢傷級數</div>
+              <div style={{ fontSize: '18px', fontWeight: 900, color: '#D97706', marginTop: '2px' }}>
+                第 {selectedRecord.triageLevel} 級
+              </div>
+              <div style={{ fontSize: '12px', color: '#B45309', fontWeight: 700, marginTop: '4px' }}>
+                姓名：{selectedRecord.name}
+              </div>
+            </div>
 
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '14px 24px',
+                paddingBottom: '16px',
+                borderBottom: '1px solid #F1F5F9',
+                marginBottom: '16px',
+                fontSize: '13px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '3px' }}>病歷號</div>
+                <div style={{ fontWeight: 700, color: '#0F172A', fontFamily: 'monospace' }}>
+                  {selectedRecord.medicalRecordNo}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '3px' }}>性別 / 年齡</div>
+                <div style={{ fontWeight: 700, color: '#0F172A' }}>
+                  {selectedRecord.gender} / {selectedRecord.age}Y
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '3px' }}>到診時間</div>
+                <div style={{ fontWeight: 700, color: '#0F172A' }}>{selectedRecord.arrivalTime}</div>
+              </div>
+              <div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '3px' }}>完成時間</div>
+                <div style={{ fontWeight: 700, color: '#0F172A' }}>{selectedRecord.completedTime}</div>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>病患主訴</div>
+              <div
+                style={{
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  borderRadius: '8px',
+                  padding: '10px 12px',
+                  fontSize: '13px',
+                  color: '#1E293B',
+                }}
+              >
+                {selectedRecord.complaint}
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>生命徵象</div>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: '8px',
+                }}
+              >
+                {[
+                  { label: 'T', value: selectedRecord.vitals.t, color: '#D97706' },
+                  { label: 'HR', value: selectedRecord.vitals.hr, color: '#059669' },
+                  { label: 'RR', value: selectedRecord.vitals.rr, color: '#059669' },
+                  { label: 'SBP', value: selectedRecord.vitals.sbp, color: '#059669' },
+                  { label: 'DBP', value: selectedRecord.vitals.dbp, color: '#059669' },
+                  { label: 'SpO2', value: `${selectedRecord.vitals.spo2}%`, color: '#059669' },
+                ].map((v) => (
+                  <div
+                    key={v.label}
+                    style={{
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      padding: '8px 12px',
+                      fontSize: '12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <span style={{ color: '#94A3B8', fontWeight: 600 }}>{v.label}:</span>
+                    <span style={{ color: v.color, fontWeight: 800 }}>{v.value}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
+                AI 預測（就診當下）
+              </div>
+              <div
+                style={{
+                  backgroundColor: '#ECFDF5',
+                  border: '1px solid #A7F3D0',
+                  borderRadius: '8px',
+                  padding: '10px 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  color: '#059669',
+                }}
+              >
+                3 小時惡化機率 {Number(selectedRecord.riskPercent).toFixed(2)}%，轉歸預測：
+                {selectedRecord.aiDispositionLabel}
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '16px' }}>
+              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
+                已執行處置項目 ({selectedRecord.treatments.length})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {selectedRecord.treatments.length > 0 ? (
+                  selectedRecord.treatments.map((t, idx) => (
+                    <div
+                      key={`${t.title}-${idx}`}
+                      style={{
+                        border: '1px solid #E2E8F0',
+                        borderRadius: '8px',
+                        padding: '10px 12px',
+                        fontSize: '13px',
+                        color: '#1E293B',
+                      }}
+                    >
+                      <span style={{ color: '#64748B', fontWeight: 600 }}>{t.category}：</span>
+                      <span>{t.title}</span>
+                    </div>
+                  ))
+                ) : (
+                  <div
+                    style={{
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      fontSize: '12px',
+                      color: '#94A3B8',
+                    }}
+                  >
+                    無勾選處置項目
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div
+              style={{
+                backgroundColor: '#F8FAFC',
+                border: '1px solid #E2E8F0',
+                borderRadius: '8px',
+                padding: '12px 14px',
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '12px',
+                marginBottom: '16px',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '4px' }}>醫師決策</div>
+                <div style={{ fontSize: '13px', fontWeight: 800, color: '#2563EB' }}>
+                  {selectedRecord.decision}
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '4px' }}>急診去向</div>
+                {isEditing ? (
+                  <input
+                    type="text"
+                    value={editDisposition}
+                    onChange={(e) => setEditDisposition(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '5px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid #CBD5E1',
+                      fontSize: '12px',
+                    }}
+                  />
+                ) : (
+                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>
+                    {selectedRecord.disposition}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '14px' }}>
+              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
+                其他相關處置內容
+              </div>
+              {isEditing ? (
+                <textarea
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  rows={2}
+                  style={{
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    border: '1px solid #CBD5E1',
+                    fontSize: '13px',
+                  }}
+                />
+              ) : (
+                <div
+                  style={{
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '8px',
+                    padding: '10px 12px',
+                    fontSize: '13px',
+                    color: selectedRecord.doctorNote ? '#1E293B' : '#94A3B8',
+                  }}
+                >
+                  {selectedRecord.doctorNote || '無補充內容'}
+                </div>
+              )}
+            </div>
+
+            <div style={{ fontSize: '12px', color: '#64748B' }}>
+              處理醫師：{selectedRecord.doctorName}
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

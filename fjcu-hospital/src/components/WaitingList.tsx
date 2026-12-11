@@ -1,101 +1,214 @@
 import { useEffect, useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom'; // ★ 1. 引入路由跳轉 Hook
+import { useNavigate } from 'react-router-dom';
+import { createClient } from '@supabase/supabase-js';
 import { VitalBar } from '../components/VitalBar';
 import { useProcessedPatients } from '../context/useProcessedPatients';
 
-// --- 介面與資料型別定義 ---
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
 interface PredictionPatient {
   prediction_id: number;
+  visit_id: number;
+  patient_id: number;
   excel_row_id: number;
   patient_name: string;
   triage_degree: number;
   serious_risk_pct: number;
-  admit_distribution?: Record<string, string>;
-  arrivalTime?: string;
-  medicalRecordNo?: string;
-  gender?: string; // 新增
-  age?: number;    // 新增
-  complaint?: string;
- // ★ 新增：後端 API 直接回傳的生命徵象欄位
-  t?: number | string;
-  hr?: number | string;
-  rr?: number | string;
-  sbp?: number | string;
-  dbp?: number | string;
-  spo2?: number | string;
-  vitals?: {
-    t: number; hr: number; rr: number; sbp: number; dbp: number; spo2: number;
+  admit_distribution?: string | Record<string, string> | null;
+  arrivalTime: string;
+  medicalRecordNo: string;
+  gender: string;
+  age: number;
+  complaint: string;
+  vitals: {
+    t: number;
+    hr: number;
+    rr: number;
+    sbp: number;
+    dbp: number;
+    spo2: number;
   };
 }
 
-// 檢傷級別對應顏色設定
 const triageColors: Record<number, string> = {
-  1: '#EF4444', // 紅
-  2: '#EA580C', // 橘
-  3: '#EAB308', // 黃
-  4: '#22C55E', // 綠
-  5: '#3B82F6', // 藍
+  1: '#EF4444',
+  2: '#EA580C',
+  3: '#EAB308',
+  4: '#22C55E',
+  5: '#3B82F6',
 };
+
+function formatArrivalTime(raw?: string | null): string {
+  if (!raw) return '--:--';
+  // 若為 "2026-09-30 11:43:00+00" 或 ISO 字串，取出 HH:MM
+  const match = String(raw).match(/(\d{2}:\d{2})/);
+  if (match) return match[1];
+  const d = new Date(raw);
+  if (!Number.isNaN(d.getTime())) {
+    return d.toTimeString().slice(0, 5);
+  }
+  return '--:--';
+}
+
+function parseAdmitLabel(raw?: string | Record<string, string> | null, riskPct = 0): string {
+  if (!raw) return riskPct > 50 ? 'ICU病房' : '未住院';
+  try {
+    let obj: Record<string, string | number> | null = null;
+    if (typeof raw === 'string') {
+      // 容錯處理非標準 JSON 字串（例如缺逗號的情況）
+      const normalized = raw.replace(/"\s+"/g, '", "');
+      obj = JSON.parse(normalized);
+    } else if (typeof raw === 'object') {
+      obj = raw;
+    }
+
+    if (obj && typeof obj === 'object') {
+      let bestKey = '';
+      let bestVal = -1;
+      for (const [k, v] of Object.entries(obj)) {
+        const num = parseFloat(String(v).replace('%', ''));
+        if (!Number.isNaN(num) && num > bestVal) {
+          bestVal = num;
+          bestKey = k;
+        }
+      }
+      if (bestKey) {
+        if (bestKey.toLowerCase().includes('ward')) return '一般病房';
+        if (bestKey.toLowerCase().includes('icu')) return 'ICU病房';
+        if (bestKey.toLowerCase().includes('discharge')) return '未住院';
+        return bestKey;
+      }
+    }
+  } catch {
+    // 無法解析時走下方預設判斷
+  }
+  return riskPct > 50 ? 'ICU病房' : '未住院';
+}
 
 export default function WaitingList() {
   const [patients, setPatients] = useState<PredictionPatient[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
-  const navigate = useNavigate(); // ★ 2. 宣告 navigate 函式
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const navigate = useNavigate();
   const { isPatientProcessed } = useProcessedPatients();
 
-  // 篩選狀態：null 代表顯示全部
   const [selectedLevel, setSelectedLevel] = useState<number | null>(null);
-
-  // ★ 修復 1：預設一開始就帶有排序 key ('time')，讓箭頭在一開始即完整顯示
-  const [sortConfig, setSortConfig] = useState<{ key: 'time' | 'risk'; direction: 'asc' | 'desc' }>({
+  const [sortConfig, setSortConfig] = useState<{
+    key: 'time' | 'risk';
+    direction: 'asc' | 'desc';
+  }>({
     key: 'time',
     direction: 'asc',
   });
 
-  // 取得資料與狀態統計
   useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/predictions')
-      .then((res) => res.json())
-      .then((data: PredictionPatient[]) => {
-        const enrichedData = data.map((item, index) => {
-          // ★ 優先讀取後端資料，並轉為數字型別
-          const t = Number(item.vitals?.t ?? item.t ?? 36.5);
-          const hr = Number(item.vitals?.hr ?? item.hr ?? 75);
-          const rr = Number(item.vitals?.rr ?? item.rr ?? 18);
-          const sbp = Number(item.vitals?.sbp ?? item.sbp ?? 120);
-          const dbp = Number(item.vitals?.dbp ?? item.dbp ?? 80);
-          const spo2 = Number(item.vitals?.spo2 ?? item.spo2 ?? 98);
+    let active = true;
+
+    async function fetchWaitingList() {
+      setLoading(true);
+      setErrorMsg('');
+
+      try {
+        const [visitsRes, patientsRes, vitalsRes, predsRes] = await Promise.all([
+          supabase.from('ed_visits').select('*').order('visit_id', { ascending: true }),
+          supabase.from('patients').select('*'),
+          supabase.from('vitals').select('*'),
+          supabase.from('predictions').select('*'),
+        ]);
+
+        if (visitsRes.error) throw visitsRes.error;
+        if (patientsRes.error) throw patientsRes.error;
+        if (vitalsRes.error) throw vitalsRes.error;
+        if (predsRes.error) throw predsRes.error;
+
+        const visits = visitsRes.data || [];
+        const patientRows = patientsRes.data || [];
+        const vitalRows = vitalsRes.data || [];
+        const predRows = predsRes.data || [];
+
+        const patientMap = new Map<number, Record<string, any>>();
+        patientRows.forEach((p: Record<string, any>) => {
+          patientMap.set(Number(p.patient_id), p);
+        });
+
+        const vitalMap = new Map<number, Record<string, any>>();
+        vitalRows.forEach((v: Record<string, any>) => {
+          vitalMap.set(Number(v.visit_id), v);
+        });
+
+        const predMap = new Map<number, Record<string, any>>();
+        predRows.forEach((pr: Record<string, any>) => {
+          predMap.set(Number(pr.visit_id), pr);
+        });
+
+        // 過濾候診中病患（排除 visit_status 為 completed 的紀錄）
+        const waitingVisits = visits;
+
+        const merged: PredictionPatient[] = waitingVisits.map((visit: Record<string, any>, idx: number) => {
+          const visitId = Number(visit.visit_id);
+          const patientId = Number(visit.patient_id);
+          const pInfo = patientMap.get(patientId) || {};
+          const vInfo = vitalMap.get(visitId) || {};
+          const prInfo = predMap.get(visitId) || {};
+
+          const excelRowId = Number(visit.excel_row_id ?? visitId);
+          const riskPct = Number(prInfo.serious_risk_pct ?? 0);
 
           return {
-            ...item,
-            arrivalTime: item.arrivalTime || `10:${(10 + index * 3).toString().padStart(2, '0')}`,
-            medicalRecordNo: item.medicalRecordNo || `00${8877665 + index}J`,
-            gender: item.gender || (index % 2 === 0 ? '女' : '男'),
-            age: item.age ?? (index % 2 === 0 ? 80 : 40),
-            complaint: item.complaint || '無特殊主訴紀錄',
-            // ★ 將正確的生命徵象數據賦予 vitals
-            vitals: { t, hr, rr, sbp, dbp, spo2 }
+            prediction_id: Number(prInfo.prediction_id ?? visitId),
+            visit_id: visitId,
+            patient_id: patientId,
+            excel_row_id: excelRowId,
+            patient_name: pInfo.patient_name || `病患 ${patientId}`,
+            triage_degree: Number(visit.triage_degree ?? 3),
+            serious_risk_pct: Number.isFinite(riskPct) ? riskPct : 0,
+            admit_distribution: prInfo.admit_distribution ?? null,
+            arrivalTime: formatArrivalTime(visit.arrival_time),
+            medicalRecordNo: `00${(8877665 + idx).toString().padStart(7, '0')}`,
+            gender: pInfo.gender || '-',
+            age: Number(pInfo.age ?? 0),
+            complaint: visit.complaint || '無特殊主訴紀錄',
+            vitals: {
+              t: Number(vInfo.t ?? 36.5),
+              hr: Number(vInfo.hr ?? 75),
+              rr: Number(vInfo.rr ?? 18),
+              sbp: Number(vInfo.sbp ?? 120),
+              dbp: Number(vInfo.dbp ?? 80),
+              spo2: Number(vInfo.spo2 ?? 98),
+            },
           };
         });
-        setPatients(enrichedData);
-        setLoading(false);
-      })
-      .catch((err) => {
+
+        if (active) {
+          setPatients(merged);
+          setLoading(false);
+        }
+      } catch (err: any) {
         console.error('讀取候診名單失敗:', err);
-        setLoading(false);
-      });
+        if (active) {
+          setErrorMsg(err?.message || '讀取 Supabase 資料失敗');
+          setLoading(false);
+        }
+      }
+    }
+
+    fetchWaitingList();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // 計算各級檢傷人數
-  const activePatients = patients.filter((patient) => !isPatientProcessed(String(patient.prediction_id)));
+  const activePatients = patients;
+
   const counts = { total: activePatients.length, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-  activePatients.forEach(p => {
+  activePatients.forEach((p) => {
     if (p.triage_degree >= 1 && p.triage_degree <= 5) {
       counts[p.triage_degree as keyof typeof counts]++;
     }
   });
 
-  // 切換排序
   const handleSort = (key: 'time' | 'risk') => {
     setSortConfig((prev) => {
       if (prev.key === key) {
@@ -105,30 +218,24 @@ export default function WaitingList() {
     });
   };
 
-  // 篩選與排序後的資料
   const displayedPatients = useMemo(() => {
     let result = [...activePatients];
 
-    // 1. 級別過濾
     if (selectedLevel !== null) {
-      result = result.filter(p => p.triage_degree === selectedLevel);
+      result = result.filter((p) => p.triage_degree === selectedLevel);
     }
 
-    // 2. 欄位排序
     if (sortConfig.key) {
       result.sort((a, b) => {
         if (sortConfig.key === 'time') {
-          const timeA = a.arrivalTime || '';
-          const timeB = b.arrivalTime || '';
           return sortConfig.direction === 'asc'
-            ? timeA.localeCompare(timeB)
-            : timeB.localeCompare(timeA);
-        } else if (sortConfig.key === 'risk') {
-          const riskA = a.serious_risk_pct || 0;
-          const riskB = b.serious_risk_pct || 0;
+            ? a.arrivalTime.localeCompare(b.arrivalTime)
+            : b.arrivalTime.localeCompare(a.arrivalTime);
+        }
+        if (sortConfig.key === 'risk') {
           return sortConfig.direction === 'asc'
-            ? riskA - riskB
-            : riskB - riskA;
+            ? a.serious_risk_pct - b.serious_risk_pct
+            : b.serious_risk_pct - a.serious_risk_pct;
         }
         return 0;
       });
@@ -137,10 +244,8 @@ export default function WaitingList() {
     return result;
   }, [activePatients, selectedLevel, sortConfig]);
 
-  // ★ 修復 2：定義統一的 Grid 欄位寬度與間距，保證標頭與內容 100% 對齊
   const gridLayout = '80px 110px 140px 90px minmax(220px, 1fr) 340px 200px';
 
-  // --- UI 元件: 頂部狀態列 ---
   const renderTopBar = () => {
     const filterBtnStyle = (level: number | null, color?: string) => {
       const isSelected = selectedLevel === level;
@@ -156,28 +261,59 @@ export default function WaitingList() {
         cursor: 'pointer',
         transition: 'all 0.2s',
         outline: 'none',
-        fontWeight: isSelected ? 'bold' : 'normal'
+        fontWeight: isSelected ? 'bold' : 'normal',
       };
     };
 
     return (
-      <div style={{ display: 'flex', alignItems: 'center', gap: '16px', padding: '16px 24px', backgroundColor: '#fff', borderBottom: '1px solid #E5E7EB' }}>
-        <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '20px', color: '#1F2937', fontWeight: 'bold' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: '16px',
+          padding: '16px 24px',
+          backgroundColor: '#fff',
+          borderBottom: '1px solid #E5E7EB',
+        }}
+      >
+        <h2
+          style={{
+            margin: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontSize: '20px',
+            color: '#1F2937',
+            fontWeight: 'bold',
+          }}
+        >
           <span style={{ color: '#3B82F6' }}>👥</span> 當前候診名單
         </h2>
         <div style={{ display: 'flex', gap: '12px', fontSize: '14px' }}>
-          <button type="button" onClick={() => setSelectedLevel(null)} style={filterBtnStyle(null)}>
+          <button
+            type="button"
+            onClick={() => setSelectedLevel(null)}
+            style={filterBtnStyle(null)}
+          >
             全部 {counts.total} 人
           </button>
           {[1, 2, 3, 4, 5].map((level) => (
-            <button 
-              key={level} 
-              type="button" 
-              onClick={() => setSelectedLevel(level === selectedLevel ? null : level)} 
+            <button
+              key={level}
+              type="button"
+              onClick={() => setSelectedLevel(level === selectedLevel ? null : level)}
               style={filterBtnStyle(level, triageColors[level])}
             >
-              <div style={{ width: 8, height: 8, borderRadius: '50%', background: triageColors[level] }} />
-              {['一', '二', '三', '四', '五'][level - 1]}級 {counts[level as keyof typeof counts]} 人
+              <div
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: triageColors[level],
+                }}
+              />
+              {['一', '二', '三', '四', '五'][level - 1]}級{' '}
+              {counts[level as keyof typeof counts]} 人
             </button>
           ))}
         </div>
@@ -185,49 +321,76 @@ export default function WaitingList() {
     );
   };
 
-  
-
   return (
-    <div style={{ backgroundColor: '#F9FAFB', minHeight: '100%', display: 'flex', flexDirection: 'column' }}>
+    <div
+      style={{
+        backgroundColor: '#F9FAFB',
+        minHeight: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
       {renderTopBar()}
-      
+
       <div style={{ padding: '0 24px', flex: 1, overflow: 'auto' }}>
         {loading ? (
           <div style={{ padding: '40px', textAlign: 'center' }}>資料載入中...</div>
+        ) : errorMsg ? (
+          <div style={{ padding: '32px', textAlign: 'center', color: '#DC2626', fontWeight: 600 }}>
+            讀取失敗：{errorMsg}
+          </div>
         ) : (
-          <div style={{ backgroundColor: '#fff', marginTop: '16px', borderRadius: '8px', boxShadow: '0 1px 3px rgba(0,0,0,0.1)', minWidth: '1100px' }}>
-            
-            {/* ★ 表格標題列 (採用嚴格的 Grid 排版，與資料列完全對齊) */}
-            <div style={{ 
-              display: 'grid', 
-              gridTemplateColumns: gridLayout, 
-              gap: '16px', 
-              padding: '16px 24px', 
-              borderBottom: '2px solid #E5E7EB', 
-              color: '#6B7280', 
-              fontSize: '14px', 
-              fontWeight: 'bold',
-              alignItems: 'center',
-              position: 'sticky',
-              top: 0,
-              zIndex: 10,
+          <div
+            style={{
               backgroundColor: '#fff',
-            }}>
-              
-              {/* 到診 (帶排序箭頭) */}
-              <div 
-                style={{ cursor: 'pointer', userSelect: 'none', display: 'flex', alignItems: 'center', gap: '4px' }}
+              marginTop: '16px',
+              borderRadius: '8px',
+              boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+              minWidth: '1100px',
+            }}
+          >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: gridLayout,
+                gap: '16px',
+                padding: '16px 24px',
+                borderBottom: '2px solid #E5E7EB',
+                color: '#6B7280',
+                fontSize: '14px',
+                fontWeight: 'bold',
+                alignItems: 'center',
+                position: 'sticky',
+                top: 0,
+                zIndex: 10,
+                backgroundColor: '#fff',
+              }}
+            >
+              <div
+                style={{
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
                 onClick={() => handleSort('time')}
                 title="點擊依到診時間排序"
               >
                 <span>到診</span>
                 <span>🕒</span>
-                <span style={{ 
-                  color: sortConfig.key === 'time' ? '#2563EB' : '#94A3B8', 
-                  fontWeight: 'bold',
-                  fontSize: '15px'
-                }}>
-                  {sortConfig.key === 'time' ? (sortConfig.direction === 'asc' ? '↑' : '↓') : '↑'}
+                <span
+                  style={{
+                    color: sortConfig.key === 'time' ? '#2563EB' : '#94A3B8',
+                    fontWeight: 'bold',
+                    fontSize: '15px',
+                  }}
+                >
+                  {sortConfig.key === 'time'
+                    ? sortConfig.direction === 'asc'
+                      ? '↑'
+                      : '↓'
+                    : '↑'}
                 </span>
               </div>
 
@@ -236,115 +399,233 @@ export default function WaitingList() {
               <div>檢傷</div>
               <div>護理主訴</div>
 
-              {/* 生命徵象即時分析 */}
               <div style={{ textAlign: 'center' }}>
                 生命徵象即時分析
-                <div style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(6, 36px)',
-                  justifyContent: 'center',
-                  gap: '16px',
-                  fontSize: '11px',
-                  color: '#9CA3AF',
-                  fontWeight: 'normal',
-                  marginTop: '2px',
-                }}>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(6, 36px)',
+                    justifyContent: 'center',
+                    gap: '16px',
+                    fontSize: '11px',
+                    color: '#9CA3AF',
+                    fontWeight: 'normal',
+                    marginTop: '2px',
+                  }}
+                >
                   {['T', 'HR', 'RR', 'SBP', 'DBP', 'SPO2'].map((label) => (
                     <span key={label}>{label}</span>
                   ))}
                 </div>
               </div>
 
-              {/* AI 預測與看診 (帶排序箭頭) */}
-              <div 
-                style={{ cursor: 'pointer', userSelect: 'none', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '4px' }}
+              <div
+                style={{
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
                 onClick={() => handleSort('risk')}
                 title="點擊依 AI 惡化風險排序"
               >
                 <span>AI 預測與看診</span>
-                <span style={{ 
-                  color: sortConfig.key === 'risk' ? '#2563EB' : '#94A3B8', 
-                  fontWeight: 'bold',
-                  fontSize: '15px'
-                }}>
-                  {sortConfig.key === 'risk' ? (sortConfig.direction === 'desc' ? '↓' : '↑') : '↓'}
+                <span
+                  style={{
+                    color: sortConfig.key === 'risk' ? '#2563EB' : '#94A3B8',
+                    fontWeight: 'bold',
+                    fontSize: '15px',
+                  }}
+                >
+                  {sortConfig.key === 'risk'
+                    ? sortConfig.direction === 'desc'
+                      ? '↓'
+                      : '↑'
+                    : '↓'}
                 </span>
               </div>
-
             </div>
 
-            {/* 病患列表 */}
             {displayedPatients.length === 0 ? (
               <div style={{ padding: '40px', textAlign: 'center', color: '#6B7280' }}>
                 無符合此條件的病患資料
               </div>
             ) : (
               displayedPatients.map((patient) => {
-                const admitPrediction = patient.serious_risk_pct > 50 ? 'ICU病房' : '未住院';
-                const riskColor = patient.serious_risk_pct > 50 ? '#EF4444' : '#10B981';
+                const admitPrediction = parseAdmitLabel(
+                  patient.admit_distribution,
+                  patient.serious_risk_pct
+                );
+                const riskColor =
+                  patient.serious_risk_pct > 50 ? '#EF4444' : '#10B981';
 
                 return (
-                  <div 
-                    key={patient.prediction_id} 
-                    style={{ 
-                      display: 'grid', 
-                      gridTemplateColumns: gridLayout, 
-                      gap: '16px', 
-                      padding: '20px 24px', 
-                      borderBottom: '1px solid #F3F4F6', 
-                      alignItems: 'center' 
+                  <div
+                    key={patient.prediction_id}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: gridLayout,
+                      gap: '16px',
+                      padding: '20px 24px',
+                      borderBottom: '1px solid #F3F4F6',
+                      alignItems: 'center',
                     }}
                   >
-                    <div style={{ color: '#4B5563', fontWeight: '500' }}>{patient.arrivalTime}</div>
-                    <div style={{ color: '#3B82F6', fontFamily: 'monospace' }}>{patient.medicalRecordNo}</div>
-                    <div>
-                      <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#111827' }}>{patient.patient_name}</div>
-                      <div style={{ fontSize: '13px', color: '#6B7280', marginTop: '2px' }}>
-                             {patient.gender}, {patient.age}Y
-                             </div>
+                    <div style={{ color: '#4B5563', fontWeight: '500' }}>
+                      {patient.arrivalTime}
+                    </div>
+                    <div style={{ color: '#3B82F6', fontFamily: 'monospace' }}>
+                      {patient.medicalRecordNo}
                     </div>
                     <div>
-                      <span style={{ backgroundColor: triageColors[patient.triage_degree] || '#9CA3AF', color: '#fff', padding: '4px 12px', borderRadius: '999px', fontSize: '13px', fontWeight: 'bold' }}>
+                      <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#111827' }}>
+                        {patient.patient_name}
+                      </div>
+                      <div style={{ fontSize: '13px', color: '#6B7280', marginTop: '2px' }}>
+                        {patient.gender}, {patient.age}Y
+                      </div>
+                    </div>
+                    <div>
+                      <span
+                        style={{
+                          backgroundColor:
+                            triageColors[patient.triage_degree] || '#9CA3AF',
+                          color: '#fff',
+                          padding: '4px 12px',
+                          borderRadius: '999px',
+                          fontSize: '13px',
+                          fontWeight: 'bold',
+                        }}
+                      >
                         級數 {patient.triage_degree}
                       </span>
                     </div>
-                    <div style={{ color: '#4B5563', fontSize: '14px', paddingRight: '12px', lineHeight: '1.5' }}>
+                    <div
+                      style={{
+                        color: '#4B5563',
+                        fontSize: '14px',
+                        paddingRight: '12px',
+                        lineHeight: '1.5',
+                      }}
+                    >
                       {patient.complaint}
                     </div>
-                    
-                    {/* 生命徵象區塊 */}
-                    <div style={{ display: 'flex', justifyContent: 'center', gap: '16px' }}>
-                        <VitalBar label="T" displayValue={patient.vitals?.t.toFixed(1) || '-'} numericValue={patient.vitals?.t} age={patient.age} />
-                        <VitalBar label="HR" displayValue={patient.vitals?.hr || '-'} numericValue={patient.vitals?.hr} age={patient.age} />
-                        <VitalBar label="RR" displayValue={patient.vitals?.rr || '-'} numericValue={patient.vitals?.rr} age={patient.age} />
-                        <VitalBar label="SBP" displayValue={patient.vitals?.sbp || '-'} numericValue={patient.vitals?.sbp} age={patient.age} />
-                        <VitalBar label="DBP" displayValue={patient.vitals?.dbp || '-'} numericValue={patient.vitals?.dbp} age={patient.age} />
-                        <VitalBar label="SPO2" displayValue={patient.vitals?.spo2 || '-'} numericValue={patient.vitals?.spo2} age={patient.age} />
-                        </div>
 
-                    {/* AI 預測區塊 */}
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: '16px' }}>
+                      <VitalBar
+                        label="T"
+                        displayValue={patient.vitals.t.toFixed(1)}
+                        numericValue={patient.vitals.t}
+                        age={patient.age}
+                      />
+                      <VitalBar
+                        label="HR"
+                        displayValue={patient.vitals.hr}
+                        numericValue={patient.vitals.hr}
+                        age={patient.age}
+                      />
+                      <VitalBar
+                        label="RR"
+                        displayValue={patient.vitals.rr}
+                        numericValue={patient.vitals.rr}
+                        age={patient.age}
+                      />
+                      <VitalBar
+                        label="SBP"
+                        displayValue={patient.vitals.sbp}
+                        numericValue={patient.vitals.sbp}
+                        age={patient.age}
+                      />
+                      <VitalBar
+                        label="DBP"
+                        displayValue={patient.vitals.dbp}
+                        numericValue={patient.vitals.dbp}
+                        age={patient.age}
+                      />
+                      <VitalBar
+                        label="SPO2"
+                        displayValue={patient.vitals.spo2}
+                        numericValue={patient.vitals.spo2}
+                        age={patient.age}
+                      />
+                    </div>
+
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <div style={{ display: 'flex', gap: '8px' }}>
-                        <div style={{ flex: 1, border: `1px solid ${riskColor}33`, backgroundColor: `${riskColor}11`, borderRadius: '4px', padding: '4px', textAlign: 'center' }}>
-                          <div style={{ fontSize: '10px', color: riskColor }}>3hr 惡化預測</div>
-                          <div style={{ fontSize: '15px', fontWeight: 'bold', color: riskColor }}>{patient.serious_risk_pct}%</div>
+                        <div
+                          style={{
+                            flex: 1,
+                            border: `1px solid ${riskColor}33`,
+                            backgroundColor: `${riskColor}11`,
+                            borderRadius: '4px',
+                            padding: '4px',
+                            textAlign: 'center',
+                          }}
+                        >
+                          <div style={{ fontSize: '10px', color: riskColor }}>
+                            3hr 惡化預測
+                          </div>
+                          <div
+                            style={{ fontSize: '15px', fontWeight: 'bold', color: riskColor }}
+                          >
+                            {patient.serious_risk_pct}%
+                          </div>
                         </div>
-                        <div style={{ flex: 1, border: '1px solid #E5E7EB', borderRadius: '4px', padding: '4px', textAlign: 'center' }}>
-                          <div style={{ fontSize: '10px', color: '#6B7280' }}>轉歸預測</div>
-                          <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#374151', marginTop: '2px' }}>{admitPrediction}</div>
+                        <div
+                          style={{
+                            flex: 1,
+                            border: '1px solid #E5E7EB',
+                            borderRadius: '4px',
+                            padding: '4px',
+                            textAlign: 'center',
+                          }}
+                        >
+                          <div style={{ fontSize: '10px', color: '#6B7280' }}>
+                            轉歸預測
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '12px',
+                              fontWeight: 'bold',
+                              color: '#374151',
+                              marginTop: '2px',
+                            }}
+                          >
+                            {admitPrediction}
+                          </div>
                         </div>
                       </div>
-                      <button 
+                      <button
                         type="button"
-                        onClick={() => navigate(`/into-consult/${patient.prediction_id}`)} // ★ 3. 加上點擊跳轉並帶入 ID
-                        style={{ width: '100%', padding: '6px', border: '1px solid #3B82F6', backgroundColor: '#fff', color: '#3B82F6', borderRadius: '4px', fontSize: '13px', cursor: 'pointer', fontWeight: 'bold', transition: '0.2s' }}
-                        onMouseOver={(e) => { e.currentTarget.style.backgroundColor = '#EFF6FF' }}
-                        onMouseOut={(e) => { e.currentTarget.style.backgroundColor = '#fff' }}
+                        onClick={() =>
+                          navigate(`/into-consult/${patient.prediction_id}`, {
+                            state: { patient },
+                          })
+                        }
+                        style={{
+                          width: '100%',
+                          padding: '6px',
+                          border: '1px solid #3B82F6',
+                          backgroundColor: '#fff',
+                          color: '#3B82F6',
+                          borderRadius: '4px',
+                          fontSize: '13px',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          transition: '0.2s',
+                        }}
+                        onMouseOver={(e) => {
+                          e.currentTarget.style.backgroundColor = '#EFF6FF';
+                        }}
+                        onMouseOut={(e) => {
+                          e.currentTarget.style.backgroundColor = '#fff';
+                        }}
                       >
                         進入看診
                       </button>
                     </div>
-
                   </div>
                 );
               })

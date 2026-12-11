@@ -1,3 +1,4 @@
+/*頂部頁首*/
 import { useState, useEffect } from 'react';
 // 1. 修改圖片的引入路徑，指向上層的 assets 資料夾
 import fjuLogo from '../assets/輔大醫院logo.png';
