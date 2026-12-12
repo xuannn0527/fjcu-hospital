@@ -1,8 +1,12 @@
-/* 看診頁 - 支援「查詢依據」展開/彈出 XAI 依據面板，與「更換處置建議」切換處置清單 */
+/* 看診頁 - 支援「查詢依據」展開/彈出 XAI 依據面板，與「更換處置建議」切換處置清單(已串接資料庫) */
 
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { createClient } from '@supabase/supabase-js';
 import { useProcessedPatients } from '../context/useProcessedPatients';
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
 import {
   ArrowLeft,
   Bot,
@@ -62,7 +66,8 @@ export default function IntoConsult() {
   ];
 
   const [setIndex, setSetIndex] = useState<number>(0);
-  const currentTreatments = treatmentSets[setIndex];
+  const [dbTreatments, setDbTreatments] = useState<TreatmentItem[] | null>(null);
+  const currentTreatments = dbTreatments ?? treatmentSets[setIndex];
 
   const [selectedTreatments, setSelectedTreatments] = useState<Record<string, boolean>>({
     '安排相關血液與影像檢驗': true,
@@ -126,78 +131,230 @@ export default function IntoConsult() {
 
     return [spo2Item, rrItem, ageItem, complaintItem, bpItem, hrItem, tempItem];
   };
+// 1. 讀取病患預測主資料 + XAI (feature_contribs) + 處置建議 (treatment_kb)
+useEffect(() => {
+  const loadConsultationData = async () => {
+    if (!id) {
+      setLoading(false);
+      return;
+    }
 
-  useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/predictions')
-      .then((res) => res.json())
-      .then((data) => {
-        const found = data.find((p: any, index: number) => {
-          const generatedId = p.medicalRecordNo || `088877691${index}`;
-          return String(p.prediction_id) === id || generatedId === id;
-        });
+    setLoading(true);
 
-        if (found) {
-          let dispositionLabel = '不住院';
-          let defaultSelect = '急診留觀室（繼續觀察 6-24 小時）';
+    try {
+      const numericId = Number(id);
 
-          try {
-            const distObj =
-              typeof found.admit_distribution === 'string'
-                ? JSON.parse(found.admit_distribution)
-                : found.admit_distribution;
+      // 先依 prediction_id 查詢，若查不到再改用 visit_id 查詢
+      let predQuery = supabase.from('predictions').select('*');
+      if (!Number.isNaN(numericId)) {
+        predQuery = predQuery.or(`prediction_id.eq.${numericId},visit_id.eq.${numericId}`);
+      }
 
-            if (distObj?.['ICU']) {
-              dispositionLabel = 'ICU 病房';
+      const { data: predList, error: predError } = await predQuery.limit(1);
+      const predRow = predList?.[0];
+
+      if (predError || !predRow) {
+        console.error('找不到對應的預測紀錄:', predError);
+        setPatient(null);
+        setLoading(false);
+        return;
+      }
+
+      const visitId = predRow.visit_id;
+      const predictionId = predRow.prediction_id;
+
+      // 平行撈取：就診與病患基本資料、最新生命徵象、XAI 特徵貢獻、處置知識庫
+      const [visitRes, vitalsRes, xaiRes, kbRes] = await Promise.all([
+        supabase
+          .from('ed_visits')
+          .select(`
+            visit_id,
+            patient_id,
+            excel_row_id,
+            triage_degree,
+            complaint,
+            visit_status,
+            arrival_time,
+            patients (
+              patient_id,
+              patient_name,
+              gender,
+              age
+            )
+          `)
+          .eq('visit_id', visitId)
+          .single(),
+
+        supabase
+          .from('vitals')
+          .select('t, hr, rr, sbp, dbp, spo2, measured_at')
+          .eq('visit_id', visitId)
+          .order('measured_at', { ascending: false })
+          .limit(1),
+
+        supabase
+          .from('feature_contribs')
+          .select('feature_name, feature_value, contribution_score, rank_order')
+          .eq('prediction_id', predictionId)
+          .order('rank_order', { ascending: true }),
+
+        supabase
+          .from('treatment_kb')
+          .select('kb_id, category, condition_tag, order_name, description')
+          .order('kb_id', { ascending: true }),
+      ]);
+
+      const visitRow: any = visitRes.data;
+      const patientInfo = Array.isArray(visitRow?.patients)
+        ? visitRow.patients[0]
+        : visitRow?.patients;
+      const latestVital = vitalsRes.data?.[0];
+
+      // 
+      
+      // 解析 admit_distribution（相容純文字、比例字串與 JSON 格式）
+      let dispositionLabel = '不住院';
+      let defaultSelect = '急診留觀室（繼續觀察 6-24 小時）';
+      const rawDist = predRow.admit_distribution;
+
+      if (rawDist) {
+        if (typeof rawDist === 'string') {
+          const trimmed = rawDist.trim();
+          if (trimmed.startsWith('{')) {
+            try {
+              const distObj = JSON.parse(trimmed);
+              const icuVal = parseFloat(distObj['ICU'] ?? 0);
+              const wardVal = parseFloat(distObj['Ward'] ?? 0);
+              const dischargeVal = parseFloat(distObj['Discharged/Other'] ?? distObj['Discharged'] ?? 0);
+
+              if (icuVal >= wardVal && icuVal >= dischargeVal && icuVal > 0) {
+                dispositionLabel = 'ICU病房';
+                defaultSelect = 'ICU 加護病房';
+              } else if (wardVal > icuVal && wardVal >= dischargeVal && wardVal > 0) {
+                dispositionLabel = '一般病房';
+                defaultSelect = '一般病房';
+              }
+            } catch (e) {
+              console.error('JSON 解析動向失敗:', e);
+            }
+          } else {
+            // 純文字格式（例如 "ICU"、"ICU病房" 或 "ICU: 70%, Ward: 20%"）
+            if (/ICU/i.test(trimmed)) {
+              dispositionLabel = 'ICU病房';
               defaultSelect = 'ICU 加護病房';
-            } else if (distObj?.['Ward']) {
+            } else if (/Ward|一般病房/i.test(trimmed)) {
               dispositionLabel = '一般病房';
               defaultSelect = '一般病房';
-            } else if (Number(found.serious_risk_pct) >= 20) {
-              dispositionLabel = '評估住院';
             }
-          } catch (e) {
-            console.error('解析動向失敗', e);
           }
-
-          const initialOrders = treatmentSets[0];
-          const initMap: Record<string, boolean> = {};
-          initialOrders.forEach((item, idx) => {
-            initMap[item.title] = idx === 0;
-          });
-          setSetIndex(0);
-          setSelectedTreatments(initMap);
-          setDisposition(defaultSelect);
-
-          setPatient({
-            id: found.medicalRecordNo || `088877691${found.prediction_id ?? ''}`,
-            name: found.patient_name,
-            gender: found.gender,
-            age: found.age,
-            level: found.triage_degree,
-            summary: found.complaint || '無特殊主訴紀錄',
-            vitals: {
-              temperature: found.t ?? '--',
-              heartRate: found.hr ?? '--',
-              respiratoryRate: found.rr ?? '--',
-              systolicBloodPressure: found.sbp ?? '--',
-              diastolicBloodPressure: found.dbp ?? '--',
-              spo2: found.spo2 ?? '--',
-            },
-            ai_risk_score: Number(found.serious_risk_pct) || 0,
-            ai_disposition: dispositionLabel,
-            xai_cards: buildXaiCards(found),
-          });
+        } else if (typeof rawDist === 'object') {
+          const icuVal = parseFloat(rawDist['ICU'] ?? 0);
+          const wardVal = parseFloat(rawDist['Ward'] ?? 0);
+          if (icuVal >= wardVal && icuVal > 0) {
+            dispositionLabel = 'ICU病房';
+            defaultSelect = 'ICU 加護病房';
+          } else if (wardVal > 0) {
+            dispositionLabel = '一般病房';
+            defaultSelect = '一般病房';
+          }
         }
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error('讀取病患詳細資料失敗:', err);
-        setLoading(false);
+      }
+
+      // 若上述都沒命中但惡化風險 >= 20%，至少顯示「評估住院」
+      if (dispositionLabel === '不住院' && Number(predRow.serious_risk_pct) >= 20) {
+        dispositionLabel = '評估住院';
+      }
+
+      // 整理生命徵象（優先用 vitals 表，若無則退回 '--'）
+      const vitalsObj = {
+        temperature: latestVital?.t ?? '--',
+        heartRate: latestVital?.hr ?? '--',
+        respiratoryRate: latestVital?.rr ?? '--',
+        systolicBloodPressure: latestVital?.sbp ?? '--',
+        diastolicBloodPressure: latestVital?.dbp ?? '--',
+        spo2: latestVital?.spo2 ?? '--',
+      };
+
+      // 整理 XAI 卡片（優先用 feature_contribs，若資料庫尚無該筆資料則 fallback 用 buildXaiCards）
+      let xaiCards: XaiCardItem[] = [];
+      if (!xaiRes.error && xaiRes.data && xaiRes.data.length > 0) {
+        xaiCards = xaiRes.data.map((row) => {
+          const score = Number(row.contribution_score) || 0;
+          return {
+            label: row.feature_value
+              ? `${row.feature_name}: ${row.feature_value}`
+              : row.feature_name,
+            impact: score,
+            direction: score >= 0 ? 'up' : 'down',
+          };
+        });
+      } else {
+        xaiCards = buildXaiCards({
+          t: latestVital?.t,
+          hr: latestVital?.hr,
+          rr: latestVital?.rr,
+          sbp: latestVital?.sbp,
+          dbp: latestVital?.dbp,
+          spo2: latestVital?.spo2,
+          age: patientInfo?.age,
+          serious_risk_pct: predRow.serious_risk_pct,
+          triage_degree: visitRow?.triage_degree,
+        });
+      }
+
+      // 整理處置建議清單（若 treatment_kb 有資料就替換第一組方案）
+      if (!kbRes.error && kbRes.data && kbRes.data.length > 0) {
+        const mappedKb: TreatmentItem[] = kbRes.data.map((row) => ({
+          category: row.category as TreatmentItem['category'],
+          title: row.order_name,
+          priority: Boolean(row.condition_tag && row.condition_tag.includes('AI優先')),
+        }));
+        setDbTreatments(mappedKb);
+
+        const initMap: Record<string, boolean> = {};
+        mappedKb.forEach((item, idx) => {
+          initMap[item.title] = idx === 0;
+        });
+        setSelectedTreatments(initMap);
+      } else {
+        const initialOrders = treatmentSets[0];
+        const initMap: Record<string, boolean> = {};
+        initialOrders.forEach((item, idx) => {
+          initMap[item.title] = idx === 0;
+        });
+        setSelectedTreatments(initMap);
+      }
+
+      setDisposition(defaultSelect);
+      setPatient({
+        id: String(visitRow?.excel_row_id ?? visitId ?? predictionId),
+        visit_id: visitId,
+        prediction_id: predictionId,
+        patient_id: visitRow?.patient_id ?? null,
+        name: patientInfo?.patient_name ?? '未提供姓名',
+        gender: patientInfo?.gender ?? '未提供',
+        age: patientInfo?.age ?? '--',
+        level: visitRow?.triage_degree ?? '--',
+        summary: visitRow?.complaint || '無特殊主訴紀錄',
+        vitals: vitalsObj,
+        ai_risk_score: Number(predRow.serious_risk_pct) || 0,
+        ai_disposition: dispositionLabel,
+        xai_cards: xaiCards,
       });
-  }, [id]);
+    } catch (err) {
+      console.error('讀取看診資料失敗:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  loadConsultationData();
+}, [id]);
+  
 
   // 按「更換處置建議」時切換處置項目清單並重設勾選
   const handleReplaceSuggestion = () => {
+    setDbTreatments(null); // 切回手動輪替模式，才能切換不同方案
     const nextIdx = (setIndex + 1) % treatmentSets.length;
     const nextList = treatmentSets[nextIdx];
     setSetIndex(nextIdx);
@@ -210,6 +367,7 @@ export default function IntoConsult() {
   };
 
   const handleResetController = () => {
+    setDbTreatments(null);
     setSetIndex(0);
     setDecisionMode('adopt');
     const firstList = treatmentSets[0];
@@ -273,11 +431,44 @@ export default function IntoConsult() {
     setIsModalOpen(true);
   };
 
-  const confirmSubmitFeedback = () => {
+ const confirmSubmitFeedback = async () => {
     const checkedItems = currentTreatments
       .filter((t) => decisionMode === 'adopt' && selectedTreatments[t.title])
       .map((t) => t.title);
 
+    const recommendedItems = currentTreatments.map((t) => t.title);
+
+    // 1. 寫入資料庫 decisions 表
+    if (patient?.visit_id) {
+      const { error: decisionError } = await supabase
+        .from('decisions')
+        .upsert(
+          {
+            visit_id: patient.visit_id,
+            user_id: null,
+            recommended_orders: recommendedItems,
+            selected_orders: checkedItems,
+            adoption_status: pendingFeedback,
+            final_disposition: disposition,
+            decided_at: new Date().toISOString(),
+          },
+          { onConflict: 'visit_id' }
+        );
+
+      if (decisionError) {
+        console.error('寫入 decisions 失敗:', decisionError);
+        alert(`送出失敗：${decisionError.message}`);
+        return;
+      }
+
+      // 2. 更新就診狀態為已完成
+      await supabase
+        .from('ed_visits')
+        .update({ visit_status: 'completed' })
+        .eq('visit_id', patient.visit_id);
+    }
+
+    // 3. 原本的前端歸檔與跳轉
     archivePatient({
       patientId: String(id ?? patient.id),
       name: patient.name || '未提供姓名',
