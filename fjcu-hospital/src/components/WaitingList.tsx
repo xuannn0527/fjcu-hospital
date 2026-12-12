@@ -2,7 +2,7 @@ import { useEffect, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createClient } from '@supabase/supabase-js';
 import { VitalBar } from '../components/VitalBar';
-import { useProcessedPatients } from '../context/useProcessedPatients';
+
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -92,7 +92,6 @@ export default function WaitingList() {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const navigate = useNavigate();
-  const { isPatientProcessed } = useProcessedPatients();
 
   const [selectedLevel, setSelectedLevel] = useState<number | null>(null);
   const [sortConfig, setSortConfig] = useState<{

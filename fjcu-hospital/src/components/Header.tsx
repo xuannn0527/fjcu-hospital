@@ -1,23 +1,95 @@
-/*頂部頁首*/
+/* 頂部頁首 */
 import { useState, useEffect } from 'react';
-// 1. 修改圖片的引入路徑，指向上層的 assets 資料夾
-import fjuLogo from '../assets/輔大醫院logo.png';
+import { createClient } from '@supabase/supabase-js';
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export default function Header() {
-  // 建立一個狀態來儲存當前時間
   const [time, setTime] = useState(new Date());
+  const [dutyDoctor, setDutyDoctor] = useState<string>('資深醫師');
 
-  // 使用 useEffect 設定一個每秒更新的計時器
   useEffect(() => {
     const timerId = setInterval(() => {
       setTime(new Date());
     }, 1000);
 
-    // 清除計時器，避免記憶體流失
     return () => clearInterval(timerId);
   }, []);
 
-  // 將時間格式化為 YYYY/M/D HH:mm:ss 的字串
+  useEffect(() => {
+    let active = true;
+
+    async function loadDutyDoctor() {
+      try {
+        // 1. 優先從 localStorage 取得目前登入或指定的值班醫師（若有）
+        const savedDoctor =
+          localStorage.getItem('duty_doctor_name') ||
+          localStorage.getItem('current_doctor_name') ||
+          '';
+
+        if (savedDoctor.trim()) {
+          if (active) setDutyDoctor(savedDoctor.trim());
+          return;
+        }
+
+        // 2. 查詢 Supabase public.users 取得醫師名單
+        const { data: usersData, error: usersError } = await supabase
+          .from('users')
+          .select('*')
+          .order('user_id', { ascending: true })
+          .limit(5);
+
+        if (!usersError && usersData && usersData.length > 0) {
+          const firstUser = usersData[0] as Record<string, any>;
+          const doctorName =
+            firstUser.name ||
+            firstUser.doctor_name ||
+            firstUser.user_name ||
+            firstUser.employee_no ||
+            '資深醫師';
+
+          if (active) {
+            setDutyDoctor(String(doctorName));
+          }
+          return;
+        }
+
+        // 3. 若 users 查無資料，改查最新一筆 decisions 的 user_id 再回查 users
+        const { data: latestDecision } = await supabase
+          .from('decisions')
+          .select('user_id')
+          .order('decided_at', { ascending: false })
+          .limit(1);
+
+        if (latestDecision && latestDecision.length > 0 && latestDecision[0].user_id) {
+          const uid = latestDecision[0].user_id;
+          const { data: matchedUsers } = await supabase
+            .from('users')
+            .select('*')
+            .eq('user_id', uid)
+            .limit(1);
+
+          if (matchedUsers && matchedUsers.length > 0) {
+            const u = matchedUsers[0] as Record<string, any>;
+            const doctorName = u.name || u.employee_no || '資深醫師';
+            if (active) {
+              setDutyDoctor(String(doctorName));
+            }
+          }
+        }
+      } catch (err) {
+        console.error('載入值班醫師失敗:', err);
+      }
+    }
+
+    loadDutyDoctor();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const formattedTime = time.toLocaleString('zh-TW', {
     year: 'numeric',
     month: 'numeric',
@@ -25,48 +97,101 @@ export default function Header() {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false
+    hour12: false,
   });
 
   return (
-    <div style={{
-      height: '80px',
-      backgroundColor: 'white',
-      borderBottom: '1px solid #E2E8F0',
-      display: 'flex',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      padding: '0 24px',
-      width: '100%',          
-      boxSizing: 'border-box' 
-    }}>
-      {/* 左側：Logo 與系統名稱 */}
+    <div
+      style={{
+        height: '80px',
+        backgroundColor: 'white',
+        borderBottom: '1px solid #E2E8F0',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: '0 24px',
+        width: '100%',
+        boxSizing: 'border-box',
+      }}
+    >
+      {/* 左側：紅十字圓框 Logo 與系統名稱 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-        
-        {/* 2. 將 src 替換為剛引入的變數 fjuLogo */}
-        <img 
-          src={fjuLogo} 
-          alt="輔大醫院" 
-          style={{ height: '48px', objectFit: 'contain' }} 
-        />
-        
+        <div
+          aria-label="急診紅十字標誌"
+          style={{
+            width: '48px',
+            height: '48px',
+            borderRadius: '50%',
+            border: '2px solid #EF4444',
+            backgroundColor: '#FFFFFF',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+            boxSizing: 'border-box',
+          }}
+        >
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="#EF4444"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect x="9.5" y="3" width="5" height="18" rx="1" />
+            <rect x="3" y="9.5" width="18" height="5" rx="1" />
+          </svg>
+        </div>
+
         <div>
-          <h2 style={{ margin: 0, fontSize: '22px', color: '#1E293B', fontWeight: 'bold' }}>急診臨床決策輔助系統</h2>
-          <p style={{ margin: 0, fontSize: '12px', color: '#94A3B8', letterSpacing: '1px' }}>EMERGENCY CLINICAL DECISION SUPPORT</p>
+          <h2 style={{ margin: 0, fontSize: '22px', color: '#1E293B', fontWeight: 'bold' }}>
+            急診臨床決策輔助系統
+          </h2>
+          <p
+            style={{
+              margin: 0,
+              fontSize: '12px',
+              color: '#94A3B8',
+              letterSpacing: '1px',
+            }}
+          >
+            EMERGENCY CLINICAL DECISION SUPPORT
+          </p>
         </div>
       </div>
 
-      {/* 右側：時間、狀態與登入者資訊 */}
+      {/* 右側：時間、狀態與值班醫師資訊 */}
       <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
-        {/* 在這裡放入動態時間變數 */}
-        <div style={{ padding: '8px 16px', backgroundColor: '#F0F9FF', color: '#0369A1', borderRadius: '8px', fontSize: '14px', fontWeight: '500', minWidth: '160px', textAlign: 'center' }}>
+        <div
+          style={{
+            padding: '8px 16px',
+            backgroundColor: '#F0F9FF',
+            color: '#0369A1',
+            borderRadius: '8px',
+            fontSize: '14px',
+            fontWeight: '500',
+            minWidth: '160px',
+            textAlign: 'center',
+          }}
+        >
           🕒 {formattedTime}
         </div>
-        <div style={{ padding: '8px 16px', backgroundColor: '#ECFDF5', color: '#047857', borderRadius: '8px', fontSize: '14px', fontWeight: '500' }}>
+
+        <div
+          style={{
+            padding: '8px 16px',
+            backgroundColor: '#ECFDF5',
+            color: '#047857',
+            borderRadius: '8px',
+            fontSize: '14px',
+            fontWeight: '500',
+          }}
+        >
           即時監測中
         </div>
+
         <div style={{ fontSize: '15px', color: '#334155' }}>
-          值班：<strong style={{ color: '#0F172A' }}>資深醫師</strong>
+          值班：<strong style={{ color: '#0F172A' }}>{dutyDoctor}</strong>
         </div>
       </div>
     </div>

@@ -6,7 +6,6 @@ import Personnel from './components/Personnel';
 import Login from './components/Login';
 import Settings from './components/Settings';
 import Records from './components/Records';
-import Statistics from './components/Statistics';
 import WaitingList from './components/WaitingList';
 import IntoConsult from './components/IntoConsult';
 import AiAdminPanel from './components/AiAdminPanel';
@@ -73,7 +72,6 @@ function App() {
                       <Route path="/" element={<WaitingList />} />
                       <Route path="/into-consult/:id" element={<IntoConsult />} />
                       <Route path="/records" element={<Records isDarkMode={isDarkMode} />} />
-                      <Route path="/statistics" element={<Statistics isDarkMode={isDarkMode} />} />
                       <Route
                         path="/settings"
                         element={

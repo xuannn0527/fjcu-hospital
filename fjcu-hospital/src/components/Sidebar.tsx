@@ -4,7 +4,6 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import {
   Home,
   History,
-  PieChart,
   User,
   Settings,
   LogOut,
@@ -27,7 +26,6 @@ export default function Sidebar({ onLogout }: SidebarProps) {
     { path: '/', icon: <Home size={26} />, label: '首頁' },
     { path: '/records', icon: <History size={26} />, label: '病歷' },
     { path: '/personnel', icon: <User size={26} />, label: '人員' },
-    { path: '/statistics', icon: <PieChart size={26} />, label: '統計' },
     { path: '/settings', icon: <Settings size={26} />, label: '設定' },
   ];
 
@@ -109,7 +107,7 @@ export default function Sidebar({ onLogout }: SidebarProps) {
             })}
           </div>
 
-          {/* 下半部：AI 後台 + 登出按鈕 */}
+          {/* 下半部：後台 + 登出按鈕 */}
           <div
             style={{
               display: 'flex',
@@ -139,10 +137,10 @@ export default function Sidebar({ onLogout }: SidebarProps) {
                 fontSize: '13px',
                 fontWeight: 700,
               }}
-              title="進入 AI 後台管理"
+              title="進入後台管理"
             >
               <ShieldPlus size={20} color="#38BDF8" />
-              <span>AI 後台</span>
+              <span>後台</span>
             </button>
 
             <div
