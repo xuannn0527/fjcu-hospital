@@ -1,12 +1,17 @@
-/* 病例 - 預設整寬表格，點選病患後切換為左清單 + 右處置紀錄詳情雙欄 */
+/* 病例 - 預設整寬表格，點選病患後切換為左清單 + 右處置紀錄詳情雙欄（已串接 Supabase） */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createClient } from '@supabase/supabase-js';
 import { useProcessedPatients } from '../context/useProcessedPatients';
 
-
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 interface RecordDetailItem {
   id: string;
+  decisionId?: number | string;
+  visitId?: number | string;
   name: string;
   gender: string;
   age: number | string;
@@ -31,21 +36,107 @@ interface RecordDetailItem {
     spo2: string | number;
   };
 }
-   
+
+function formatDateTimeDisplay(raw?: string | null, fallback = '12-11 20:37'): string {
+  if (!raw) return fallback;
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+    const dd = String(parsed.getDate()).padStart(2, '0');
+    const hh = String(parsed.getHours()).padStart(2, '0');
+    const min = String(parsed.getMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${min}`;
+  }
+  const match = String(raw).match(/(\d{1,2})[-/](\d{1,2})\s+(\d{1,2}:\d{2})/);
+  if (match) {
+    return `${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')} ${match[3]}`;
+  }
+  return String(raw);
+}
 
 function formatShortListDate(dateStr: string): string {
   const match = dateStr.match(/(\d{1,2})[-/](\d{1,2})\s+(\d{1,2}:\d{2})/);
   if (match) {
     return `${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')} ${match[3]}`;
   }
-  return '12-11 20:37';
+  return dateStr || '12-11 20:37';
+}
+
+function parseAiDispositionLabel(rawDist: any, riskPct: number): string {
+  if (rawDist) {
+    if (typeof rawDist === 'string') {
+      const trimmed = rawDist.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const obj = JSON.parse(trimmed);
+          const icuVal = parseFloat(obj['ICU'] ?? 0);
+          const wardVal = parseFloat(obj['Ward'] ?? 0);
+          const disVal = parseFloat(obj['Discharged/Other'] ?? obj['Discharged'] ?? 0);
+          if (icuVal >= wardVal && icuVal >= disVal && icuVal > 0) return 'ICU病房';
+          if (wardVal > icuVal && wardVal >= disVal && wardVal > 0) return '一般病房';
+          return '不住院';
+        } catch {
+          // fallback below
+        }
+      }
+      if (/ICU/i.test(trimmed)) return 'ICU病房';
+      if (/Ward|一般病房/i.test(trimmed)) return '一般病房';
+    } else if (typeof rawDist === 'object') {
+      const icuVal = parseFloat(rawDist['ICU'] ?? 0);
+      const wardVal = parseFloat(rawDist['Ward'] ?? 0);
+      if (icuVal >= wardVal && icuVal > 0) return 'ICU病房';
+      if (wardVal > 0) return '一般病房';
+    }
+  }
+  if (riskPct >= 20) return '評估住院';
+  return '不住院';
+}
+
+function normalizeOrdersList(rawOrders: any, fallbackCategory = '處置'): { category: string; title: string }[] {
+  if (!rawOrders) return [];
+  let list: any[] = [];
+
+  if (Array.isArray(rawOrders)) {
+    list = rawOrders;
+  } else if (typeof rawOrders === 'string') {
+    const trimmed = rawOrders.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = trimmed.split(/[,、;；]/);
+      }
+    } else {
+      list = trimmed.split(/[,、;；]/);
+    }
+  } else if (typeof rawOrders === 'object') {
+    list = Object.values(rawOrders);
+  }
+
+  return list
+    .map((item) => {
+      if (typeof item === 'string') {
+        const title = item.trim();
+        return title ? { category: fallbackCategory, title } : null;
+      }
+      if (item && typeof item === 'object') {
+        const title = String(item.title ?? item.order_name ?? item.name ?? '').trim();
+        const category = String(item.category ?? fallbackCategory).trim() || fallbackCategory;
+        return title ? { category, title } : null;
+      }
+      return null;
+    })
+    .filter((x): x is { category: string; title: string } => Boolean(x));
 }
 
 export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
   const { processedPatients } = useProcessedPatients();
 
   const [records, setRecords] = useState<RecordDetailItem[]>([]);
-  // 預設 null：先呈現整寬表格，點選任一列後才變為左右雙欄
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string>('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -55,9 +146,137 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
 
   const pageSize = 8;
 
- useEffect(() => {
-    setRecords([]);
-  }, [processedPatients]);
+  const loadRecordsFromSupabase = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+
+    try {
+      const { data: decisionsRows, error: decError } = await supabase
+        .from('decisions')
+        .select('*')
+        .order('decision_id', { ascending: false });
+
+      if (decError) throw decError;
+
+      const decList = decisionsRows || [];
+      if (decList.length === 0) {
+        setRecords([]);
+        setLoading(false);
+        return;
+      }
+
+      const [visitsRes, patientsRes, vitalsRes, predsRes, usersRes] = await Promise.all([
+        supabase.from('ed_visits').select('*'),
+        supabase.from('patients').select('*'),
+        supabase.from('vitals').select('*').order('measured_at', { ascending: false }),
+        supabase.from('predictions').select('*').order('prediction_id', { ascending: false }),
+        supabase.from('users').select('*'),
+      ]);
+
+      const visitMap = new Map<string, Record<string, any>>();
+      (visitsRes.data || []).forEach((v: Record<string, any>) => {
+        if (v.visit_id !== undefined && v.visit_id !== null) {
+          visitMap.set(String(v.visit_id), v);
+        }
+      });
+
+      const patientMap = new Map<string, Record<string, any>>();
+      (patientsRes.data || []).forEach((p: Record<string, any>) => {
+        if (p.patient_id !== undefined && p.patient_id !== null) {
+          patientMap.set(String(p.patient_id), p);
+        }
+      });
+
+      // 每筆 visit_id 只保留最新一筆生命徵象
+      const latestVitalByVisit = new Map<string, Record<string, any>>();
+      (vitalsRes.data || []).forEach((vt: Record<string, any>) => {
+        const key = String(vt.visit_id ?? '');
+        if (key && !latestVitalByVisit.has(key)) {
+          latestVitalByVisit.set(key, vt);
+        }
+      });
+
+      // 每筆 visit_id 保留最新一筆預測
+      const latestPredByVisit = new Map<string, Record<string, any>>();
+      (predsRes.data || []).forEach((pr: Record<string, any>) => {
+        const key = String(pr.visit_id ?? '');
+        if (key && !latestPredByVisit.has(key)) {
+          latestPredByVisit.set(key, pr);
+        }
+      });
+
+      const userMap = new Map<string, Record<string, any>>();
+      (usersRes.data || []).forEach((u: Record<string, any>) => {
+        if (u.user_id !== undefined && u.user_id !== null) {
+          userMap.set(String(u.user_id), u);
+        }
+      });
+
+      const mapped: RecordDetailItem[] = decList.map((d: Record<string, any>, idx: number) => {
+        const visitKey = String(d.visit_id ?? '');
+        const visit = visitMap.get(visitKey) || {};
+        const patientKey = String(visit.patient_id ?? d.patient_id ?? '');
+        const patient = patientMap.get(patientKey) || {};
+        const vital = latestVitalByVisit.get(visitKey) || {};
+        const pred = latestPredByVisit.get(visitKey) || {};
+        const user = userMap.get(String(d.user_id ?? '')) || {};
+
+        const riskPct = Number(pred.serious_risk_pct ?? 0) || 0;
+        const selectedOrders = normalizeOrdersList(d.selected_orders, '處置');
+        const recommendedOrders = normalizeOrdersList(d.recommended_orders, '建議處置');
+        const treatments = selectedOrders.length > 0 ? selectedOrders : recommendedOrders;
+
+        const visitNum = Number(d.visit_id);
+const baseOffset = !Number.isNaN(visitNum) && visitNum > 0 ? visitNum - 1 : idx;
+const mrn = `00${(8877665 + baseOffset).toString().padStart(7, '0')}`;
+
+        const completedRaw = d.decided_at || d.created_at || d.updated_at || visit.arrival_time;
+        const doctorDisplay =
+          user.name || user.doctor_name || user.employee_no || '急診值班醫師';
+
+        return {
+          id: String(d.decision_id ?? d.visit_id ?? idx + 1),
+          decisionId: d.decision_id,
+          visitId: d.visit_id,
+          name: patient.patient_name || `病患 ${patientKey || idx + 1}`,
+          gender: patient.gender || '未提供',
+          age: patient.age ?? '--',
+          medicalRecordNo: mrn,
+          triageLevel: visit.triage_degree ?? '--',
+          complaint: visit.complaint || '無特殊主訴紀錄',
+          arrivalTime: formatDateTimeDisplay(visit.arrival_time, '--'),
+          completedTime: formatDateTimeDisplay(completedRaw),
+          decision: d.adoption_status || '同意並採納建議',
+          disposition: d.final_disposition || '急診留觀室（繼續觀察 6-24 小時）',
+          doctorNote: String(d.doctor_note ?? d.note ?? ''),
+          doctorName: String(doctorDisplay),
+          riskPercent: riskPct,
+          aiDispositionLabel: parseAiDispositionLabel(pred.admit_distribution, riskPct),
+          treatments,
+          vitals: {
+            t: vital.t ?? '--',
+            hr: vital.hr ?? '--',
+            rr: vital.rr ?? '--',
+            sbp: vital.sbp ?? '--',
+            dbp: vital.dbp ?? '--',
+            spo2: vital.spo2 ?? '--',
+          },
+        };
+      });
+
+      setRecords(mapped);
+    } catch (err: any) {
+      console.error('載入病例紀錄失敗:', err);
+      setErrorMsg(err?.message || '讀取 Supabase 病例資料失敗');
+      setRecords([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadRecordsFromSupabase();
+  }, [loadRecordsFromSupabase, processedPatients]);
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -66,7 +285,9 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
       (r) =>
         r.name.toLowerCase().includes(q) ||
         String(r.medicalRecordNo).toLowerCase().includes(q) ||
-        r.complaint.toLowerCase().includes(q)
+        r.complaint.toLowerCase().includes(q) ||
+        r.disposition.toLowerCase().includes(q) ||
+        r.decision.toLowerCase().includes(q)
     );
   }, [records, searchQuery]);
 
@@ -85,8 +306,22 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
     setEditDisposition(rec.disposition);
   };
 
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!selectedRecord) return;
+
+    if (selectedRecord.decisionId !== undefined) {
+      const { error } = await supabase
+        .from('decisions')
+        .update({ final_disposition: editDisposition })
+        .eq('decision_id', selectedRecord.decisionId);
+
+      if (error) {
+        console.error('更新 decisions 失敗:', error);
+        alert(`更新失敗：${error.message}`);
+        return;
+      }
+    }
+
     setRecords((prev) =>
       prev.map((r) =>
         r.id === selectedRecord.id
@@ -237,10 +472,18 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
                     </tr>
                   ))}
 
-                  {pagedRecords.length === 0 && (
+                  {!loading && pagedRecords.length === 0 && (
                     <tr>
                       <td colSpan={7} style={{ padding: '24px', textAlign: 'center', color: '#94A3B8' }}>
-                        查無符合條件的病歷紀錄
+                        {errorMsg ? `載入失敗：${errorMsg}` : '查無符合條件的病歷紀錄'}
+                      </td>
+                    </tr>
+                  )}
+
+                  {loading && (
+                    <tr>
+                      <td colSpan={7} style={{ padding: '24px', textAlign: 'center', color: '#94A3B8' }}>
+                        正在載入病歷紀錄...
                       </td>
                     </tr>
                   )}

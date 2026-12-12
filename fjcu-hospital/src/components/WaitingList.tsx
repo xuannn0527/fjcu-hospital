@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { createClient } from '@supabase/supabase-js';
 import { VitalBar } from '../components/VitalBar';
 
-
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
@@ -42,7 +41,6 @@ const triageColors: Record<number, string> = {
 
 function formatArrivalTime(raw?: string | null): string {
   if (!raw) return '--:--';
-  // 若為 "2026-09-30 11:43:00+00" 或 ISO 字串，取出 HH:MM
   const match = String(raw).match(/(\d{2}:\d{2})/);
   if (match) return match[1];
   const d = new Date(raw);
@@ -57,7 +55,6 @@ function parseAdmitLabel(raw?: string | Record<string, string> | null, riskPct =
   try {
     let obj: Record<string, string | number> | null = null;
     if (typeof raw === 'string') {
-      // 容錯處理非標準 JSON 字串（例如缺逗號的情況）
       const normalized = raw.replace(/"\s+"/g, '", "');
       obj = JSON.parse(normalized);
     } else if (typeof raw === 'object') {
@@ -82,7 +79,7 @@ function parseAdmitLabel(raw?: string | Record<string, string> | null, riskPct =
       }
     }
   } catch {
-    // 無法解析時走下方預設判斷
+    // fallback below
   }
   return riskPct > 50 ? 'ICU病房' : '未住院';
 }
@@ -110,11 +107,12 @@ export default function WaitingList() {
       setErrorMsg('');
 
       try {
-        const [visitsRes, patientsRes, vitalsRes, predsRes] = await Promise.all([
+        const [visitsRes, patientsRes, vitalsRes, predsRes, decisionsRes] = await Promise.all([
           supabase.from('ed_visits').select('*').order('visit_id', { ascending: true }),
           supabase.from('patients').select('*'),
           supabase.from('vitals').select('*'),
           supabase.from('predictions').select('*'),
+          supabase.from('decisions').select('visit_id'),
         ]);
 
         if (visitsRes.error) throw visitsRes.error;
@@ -126,6 +124,11 @@ export default function WaitingList() {
         const patientRows = patientsRes.data || [];
         const vitalRows = vitalsRes.data || [];
         const predRows = predsRes.data || [];
+        const decidedVisitIds = new Set<number>(
+          (decisionsRes.data || [])
+            .map((d: Record<string, any>) => Number(d.visit_id))
+            .filter((n) => !Number.isNaN(n))
+        );
 
         const patientMap = new Map<number, Record<string, any>>();
         patientRows.forEach((p: Record<string, any>) => {
@@ -142,8 +145,12 @@ export default function WaitingList() {
           predMap.set(Number(pr.visit_id), pr);
         });
 
-        // 過濾候診中病患（排除 visit_status 為 completed 的紀錄）
-        const waitingVisits = visits;
+        // 排除已完成（visit_status === 'completed' 或已存在於 decisions）的病患
+        const waitingVisits = visits.filter((visit: Record<string, any>) => {
+          const vId = Number(visit.visit_id);
+          const status = String(visit.visit_status || '').toLowerCase();
+          return status !== 'completed' && !decidedVisitIds.has(vId);
+        });
 
         const merged: PredictionPatient[] = waitingVisits.map((visit: Record<string, any>, idx: number) => {
           const visitId = Number(visit.visit_id);

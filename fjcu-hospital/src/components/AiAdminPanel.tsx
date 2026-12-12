@@ -422,14 +422,11 @@ export default function AiAdminPanel() {
             </div>
             <div>
               <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>後台管理</div>
-              <div style={{ fontSize: '10px', color: '#64748B', letterSpacing: '0.05em' }}>
-                ED-CDSS MONITOR
-              </div>
             </div>
           </div>
 
           <div style={{ fontSize: '11px', color: '#64748B', padding: '0 8px 8px', fontWeight: 600 }}>
-            後台功能分區
+            功能
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -454,7 +451,6 @@ export default function AiAdminPanel() {
               <BarChart3 size={16} />
               <div>
                 <div>監控總覽</div>
-                <div style={{ fontSize: '10px', opacity: 0.75, marginTop: '2px' }}>病患真實統計儀表板</div>
               </div>
             </button>
 
@@ -479,7 +475,6 @@ export default function AiAdminPanel() {
               <Bot size={16} />
               <div>
                 <div>病患風險與 SHAP</div>
-                <div style={{ fontSize: '10px', opacity: 0.75, marginTop: '2px' }}>個案真實預測與特徵貢獻</div>
               </div>
             </button>
 
@@ -504,7 +499,6 @@ export default function AiAdminPanel() {
               <Sliders size={16} />
               <div>
                 <div>Delta 數值模擬</div>
-                <div style={{ fontSize: '10px', opacity: 0.75, marginTop: '2px' }}>獨立生理徵象模擬對照</div>
               </div>
             </button>
           </div>
@@ -573,9 +567,6 @@ export default function AiAdminPanel() {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
               <div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '4px' }}>
-                  監控總覽 / 病患真實預測統計
-                </div>
                 <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
                   候診預測總覽儀表板
                 </h2>
@@ -591,7 +582,7 @@ export default function AiAdminPanel() {
                   borderRadius: '999px',
                 }}
               >
-                ● 已連線 Supabase · 樣本 {dashboardStats.total} 筆
+                ● 已連線·樣本 {dashboardStats.total} 筆
               </span>
             </div>
 
@@ -842,9 +833,6 @@ export default function AiAdminPanel() {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
               <div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '4px' }}>
-                  病患風險與 SHAP / 資料庫真實預測與特徵解釋
-                </div>
                 <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
                   臨床風險預測與 SHAP 特徵分析
                 </h2>
@@ -1023,9 +1011,6 @@ export default function AiAdminPanel() {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
               <div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '4px' }}>
-                  SIMULATOR / 獨立生理數值模擬區
-                </div>
                 <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
                   生理數值調整與模擬結果對照
                 </h2>
@@ -1060,9 +1045,7 @@ export default function AiAdminPanel() {
               <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '4px' }}>
                 生理數值調整
               </div>
-              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '14px' }}>
-                拖曳滑桿模擬生命徵象微調變化（僅供模擬估算，不修改資料庫原始資料）
-              </div>
+
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px' }}>
                 {[
@@ -1105,9 +1088,6 @@ export default function AiAdminPanel() {
               <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
                 <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '4px' }}>
                   模擬結果對照
-                </div>
-                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '12px' }}>
-                  模擬後風險為展示用估算，非模型實際輸出
                 </div>
 
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', marginBottom: '14px' }}>
