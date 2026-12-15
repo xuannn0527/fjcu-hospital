@@ -12,8 +12,16 @@ import AiAdminPanel from './components/AiAdminPanel';
 import { ProcessedPatientsProvider } from './context/ProcessedPatientsProvider';
 import './App.css';
 
+function clearStoredUser(): void {
+  try {
+    localStorage.removeItem('ed_cdss_user');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function App() {
-  const [isLoggedIn, setIsLoggedIn] = useState(true);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
 
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const savedTheme = localStorage.getItem('darkMode');
@@ -21,11 +29,29 @@ function App() {
   });
 
   useEffect(() => {
+    clearStoredUser();
+    window.dispatchEvent(new Event('ed_cdss_user_changed'));
+  }, []);
+
+  useEffect(() => {
     localStorage.setItem('darkMode', JSON.stringify(isDarkMode));
   }, [isDarkMode]);
 
+  const handleLoginSuccess = () => {
+    window.history.replaceState({}, '', '/');
+    window.dispatchEvent(new Event('ed_cdss_user_changed'));
+    setIsLoggedIn(true);
+  };
+
+  const handleLogout = () => {
+    clearStoredUser();
+    window.history.replaceState({}, '', '/');
+    window.dispatchEvent(new Event('ed_cdss_user_changed'));
+    setIsLoggedIn(false);
+  };
+
   if (!isLoggedIn) {
-    return <Login onLogin={() => setIsLoggedIn(true)} />;
+    return <Login onLogin={handleLoginSuccess} />;
   }
 
   const bgColor = isDarkMode ? '#0F172A' : '#F8FAFC';
@@ -56,7 +82,7 @@ function App() {
                 <Header />
 
                 <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-                  <Sidebar onLogout={() => setIsLoggedIn(false)} />
+                  <Sidebar onLogout={handleLogout} />
 
                   <div
                     style={{

@@ -61,7 +61,7 @@ export default function Login({ onLogin }: LoginProps) {
       };
 
       localStorage.setItem('ed_cdss_user', JSON.stringify(userInfo));
-
+      window.dispatchEvent(new Event('ed_cdss_user_changed'));
       await supabase.from('audit_logs').insert({
         user_id: data.user_id,
         action: 'LOGIN',

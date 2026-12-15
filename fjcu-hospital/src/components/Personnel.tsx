@@ -19,6 +19,24 @@ interface StaffMember {
   phone: string;
 }
 
+interface CurrentUser {
+  user_id?: number;
+  employee_no?: string;
+  name?: string;
+  role_type?: string;
+  default_view?: string;
+}
+
+function getCurrentUser(): CurrentUser | null {
+  try {
+    const raw = localStorage.getItem('ed_cdss_user');
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 function mapRoleTypeToTitle(roleType?: string): string {
   if (!roleType) return '急診主治醫師';
   const normalized = roleType.toLowerCase();
@@ -34,6 +52,11 @@ function mapTitleToRoleType(title: string): string {
 }
 
 export default function Personnel() {
+  const currentUser = getCurrentUser();
+  const currentRoleType = (currentUser?.role_type || '').toLowerCase();
+  const canManageStaff =
+    currentRoleType === 'admin' || currentRoleType === 'system_admin';
+
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
@@ -103,6 +126,10 @@ export default function Personnel() {
   // --- 邏輯處理區 ---
 
   const handleOpenAdd = () => {
+    if (!canManageStaff) {
+      alert('僅管理員可新增醫師帳號');
+      return;
+    }
     setAddFormData({
       employee_no: `DR${Math.floor(1000 + Math.random() * 9000)}`,
       name: '',
@@ -116,6 +143,10 @@ export default function Personnel() {
   };
 
   const handleSaveAdd = async () => {
+    if (!canManageStaff) {
+      alert('僅管理員可新增醫師帳號');
+      return;
+    }
     if (!addFormData.name.trim()) {
       alert('請填寫醫師姓名！');
       return;
@@ -164,6 +195,10 @@ export default function Personnel() {
   };
 
   const handleStartEdit = (staff: StaffMember) => {
+    if (!canManageStaff) {
+      alert('僅管理員可編輯醫師資料');
+      return;
+    }
     setEditingId(staff.id);
     setEditRowData({ ...staff });
   };
@@ -174,6 +209,10 @@ export default function Personnel() {
   };
 
   const handleSaveEdit = async () => {
+    if (!canManageStaff) {
+      alert('僅管理員可編輯醫師資料');
+      return;
+    }
     if (!editRowData || !editRowData.name.trim()) {
       alert('請填寫醫師姓名！');
       return;
@@ -221,6 +260,10 @@ export default function Personnel() {
   };
 
   const handleDelete = async (staff: StaffMember) => {
+    if (!canManageStaff) {
+      alert('僅管理員可刪除醫師帳號');
+      return;
+    }
     if (!window.confirm(`確定要刪除「${staff.name}」嗎？這個動作會同步從資料庫移除。`)) {
       return;
     }
@@ -280,7 +323,7 @@ export default function Personnel() {
           <h2 style={{ margin: '0 0 8px 0', color: '#1E293B', fontSize: '24px' }}>醫師管理系統</h2>
         </div>
 
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
           <div
             style={{
               display: 'flex',
@@ -333,26 +376,43 @@ export default function Personnel() {
             </select>
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenAdd}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              backgroundColor: '#2563EB',
-              border: 'none',
-              padding: '10px 20px',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              color: 'white',
-              fontWeight: 'bold',
-              fontSize: '15px',
-            }}
-          >
-            <UserPlus size={20} strokeWidth={2.5} /> 新增醫師帳號
-          </button>
+          {canManageStaff ? (
+            <button
+              type="button"
+              onClick={handleOpenAdd}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                backgroundColor: '#2563EB',
+                border: 'none',
+                padding: '10px 20px',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                color: 'white',
+                fontWeight: 'bold',
+                fontSize: '15px',
+              }}
+            >
+              <UserPlus size={20} strokeWidth={2.5} /> 新增醫師帳號
+            </button>
+          ) : (
+            <span
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                padding: '10px 14px',
+                borderRadius: '8px',
+                backgroundColor: '#F1F5F9',
+                color: '#64748B',
+                fontSize: '13px',
+                fontWeight: 600,
+              }}
+            >
+              僅供檢視
+            </span>
+          )}
         </div>
       </div>
 
@@ -403,7 +463,8 @@ export default function Personnel() {
             <tbody>
               {displayedStaff.length > 0 ? (
                 displayedStaff.map((staff) => {
-                  const isEditing = editingId === staff.id && editRowData !== null;
+                  const isEditing =
+                    canManageStaff && editingId === staff.id && editRowData !== null;
                   const currentStatus = isEditing ? editRowData.status : staff.status;
                   const statusStyle = getStatusStyle(currentStatus);
 
@@ -565,75 +626,79 @@ export default function Personnel() {
                       </td>
 
                       <td style={{ padding: '16px 24px' }}>
-                        <div style={{ display: 'flex', gap: '16px' }}>
-                          {isEditing ? (
-                            <>
-                              <button
-                                type="button"
-                                onClick={handleSaveEdit}
-                                style={{
-                                  backgroundColor: 'transparent',
-                                  border: 'none',
-                                  color: '#16A34A',
-                                  fontWeight: '600',
-                                  cursor: 'pointer',
-                                  fontSize: '14px',
-                                  padding: 0,
-                                }}
-                              >
-                                儲存
-                              </button>
-                              <button
-                                type="button"
-                                onClick={handleCancelEdit}
-                                style={{
-                                  backgroundColor: 'transparent',
-                                  border: 'none',
-                                  color: '#64748B',
-                                  fontWeight: '600',
-                                  cursor: 'pointer',
-                                  fontSize: '14px',
-                                  padding: 0,
-                                }}
-                              >
-                                取消
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleStartEdit(staff)}
-                                style={{
-                                  backgroundColor: 'transparent',
-                                  border: 'none',
-                                  color: '#3B82F6',
-                                  fontWeight: '600',
-                                  cursor: 'pointer',
-                                  fontSize: '14px',
-                                  padding: 0,
-                                }}
-                              >
-                                編輯
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(staff)}
-                                style={{
-                                  backgroundColor: 'transparent',
-                                  border: 'none',
-                                  color: '#EF4444',
-                                  fontWeight: '600',
-                                  cursor: 'pointer',
-                                  fontSize: '14px',
-                                  padding: 0,
-                                }}
-                              >
-                                刪除
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        {!canManageStaff ? (
+                          <span style={{ color: '#94A3B8', fontSize: '13px' }}>僅供檢視</span>
+                        ) : (
+                          <div style={{ display: 'flex', gap: '16px' }}>
+                            {isEditing ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={handleSaveEdit}
+                                  style={{
+                                    backgroundColor: 'transparent',
+                                    border: 'none',
+                                    color: '#16A34A',
+                                    fontWeight: '600',
+                                    cursor: 'pointer',
+                                    fontSize: '14px',
+                                    padding: 0,
+                                  }}
+                                >
+                                  儲存
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleCancelEdit}
+                                  style={{
+                                    backgroundColor: 'transparent',
+                                    border: 'none',
+                                    color: '#64748B',
+                                    fontWeight: '600',
+                                    cursor: 'pointer',
+                                    fontSize: '14px',
+                                    padding: 0,
+                                  }}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEdit(staff)}
+                                  style={{
+                                    backgroundColor: 'transparent',
+                                    border: 'none',
+                                    color: '#3B82F6',
+                                    fontWeight: '600',
+                                    cursor: 'pointer',
+                                    fontSize: '14px',
+                                    padding: 0,
+                                  }}
+                                >
+                                  編輯
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDelete(staff)}
+                                  style={{
+                                    backgroundColor: 'transparent',
+                                    border: 'none',
+                                    color: '#EF4444',
+                                    fontWeight: '600',
+                                    cursor: 'pointer',
+                                    fontSize: '14px',
+                                    padding: 0,
+                                  }}
+                                >
+                                  刪除
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -651,7 +716,7 @@ export default function Personnel() {
       </div>
 
       {/* 新增專用的彈出式表單 */}
-      {isAddModalOpen && (
+      {canManageStaff && isAddModalOpen && (
         <div
           style={{
             position: 'fixed',

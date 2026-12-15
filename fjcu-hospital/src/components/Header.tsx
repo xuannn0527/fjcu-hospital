@@ -23,7 +23,17 @@ export default function Header() {
 
     async function loadDutyDoctor() {
       try {
-        // 1. 優先從 localStorage 取得目前登入或指定的值班醫師（若有）
+        // 1. 優先讀取目前登入者資訊（Login.tsx 寫入的 ed_cdss_user）
+        const rawUser = localStorage.getItem('ed_cdss_user');
+        if (rawUser) {
+          const parsedUser = JSON.parse(rawUser);
+          if (parsedUser?.name && String(parsedUser.name).trim()) {
+            if (active) setDutyDoctor(String(parsedUser.name).trim());
+            return;
+          }
+        }
+
+        // 2. 次要從 localStorage 取得指定的值班醫師（若有）
         const savedDoctor =
           localStorage.getItem('duty_doctor_name') ||
           localStorage.getItem('current_doctor_name') ||
@@ -34,7 +44,7 @@ export default function Header() {
           return;
         }
 
-        // 2. 查詢 Supabase public.users 取得醫師名單
+        // 3. 查詢 Supabase public.users 取得醫師名單
         const { data: usersData, error: usersError } = await supabase
           .from('users')
           .select('*')
@@ -56,7 +66,7 @@ export default function Header() {
           return;
         }
 
-        // 3. 若 users 查無資料，改查最新一筆 decisions 的 user_id 再回查 users
+        // 4. 若 users 查無資料，改查最新一筆 decisions 的 user_id 再回查 users
         const { data: latestDecision } = await supabase
           .from('decisions')
           .select('user_id')
@@ -85,8 +95,17 @@ export default function Header() {
     }
 
     loadDutyDoctor();
+
+    const handleUserChanged = () => {
+      loadDutyDoctor();
+    };
+    window.addEventListener('ed_cdss_user_changed', handleUserChanged);
+    window.addEventListener('storage', handleUserChanged);
+
     return () => {
       active = false;
+      window.removeEventListener('ed_cdss_user_changed', handleUserChanged);
+      window.removeEventListener('storage', handleUserChanged);
     };
   }, []);
 

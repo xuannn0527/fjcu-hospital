@@ -16,18 +16,44 @@ interface SidebarProps {
   onLogout: () => void;
 }
 
+interface CurrentUser {
+  user_id?: number;
+  employee_no?: string;
+  name?: string;
+  role_type?: string;
+  default_view?: string;
+}
+
+function getCurrentUser(): CurrentUser | null {
+  try {
+    const raw = localStorage.getItem('ed_cdss_user');
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 export default function Sidebar({ onLogout }: SidebarProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const [isCollapsed, setIsCollapsed] = useState(false);
 
-  // 已移除「管理」項目
-  const menuItems = [
-    { path: '/', icon: <Home size={26} />, label: '首頁' },
-    { path: '/records', icon: <History size={26} />, label: '病歷' },
-    { path: '/personnel', icon: <User size={26} />, label: '人員' },
-    { path: '/settings', icon: <Settings size={26} />, label: '設定' },
+  const currentUser = getCurrentUser();
+  const roleType = (currentUser?.role_type || '').toLowerCase();
+  const isAdmin = roleType === 'admin' || roleType === 'system_admin';
+
+  // 管理員僅保留「首頁」與「人員」；醫師維持原有主選單
+  const allMenuItems = [
+    { path: '/', icon: <Home size={26} />, label: '首頁', adminAllowed: true },
+    { path: '/records', icon: <History size={26} />, label: '病歷', adminAllowed: false },
+    { path: '/personnel', icon: <User size={26} />, label: '人員', adminAllowed: true },
+    { path: '/settings', icon: <Settings size={26} />, label: '設定', adminAllowed: false },
   ];
+
+  const menuItems = isAdmin
+    ? allMenuItems.filter((item) => item.adminAllowed)
+    : allMenuItems;
 
   const isAiAdminActive = location.pathname.startsWith('/ai-admin');
 
@@ -127,7 +153,9 @@ export default function Sidebar({ onLogout }: SidebarProps) {
                 padding: '10px 4px',
                 borderRadius: '12px',
                 border: `1.5px solid ${isAiAdminActive ? '#38BDF8' : '#0284C7'}`,
-                backgroundColor: isAiAdminActive ? 'rgba(14, 165, 233, 0.24)' : 'rgba(14, 165, 233, 0.1)',
+                backgroundColor: isAiAdminActive
+                  ? 'rgba(14, 165, 233, 0.24)'
+                  : 'rgba(14, 165, 233, 0.1)',
                 color: '#7DD3FC',
                 display: 'flex',
                 flexDirection: 'column',

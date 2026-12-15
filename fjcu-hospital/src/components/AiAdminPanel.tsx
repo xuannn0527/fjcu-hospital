@@ -17,6 +17,24 @@ const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 type AdminTab = 'dashboard' | 'shap' | 'simulator';
 
+interface CurrentUser {
+  user_id?: number;
+  employee_no?: string;
+  name?: string;
+  role_type?: string;
+  default_view?: string;
+}
+
+function getCurrentUser(): CurrentUser | null {
+  try {
+    const raw = localStorage.getItem('ed_cdss_user');
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 interface PatientRiskItem {
   id: string;
   visitId: number;
@@ -131,6 +149,10 @@ function buildPatientShapRows(p: PatientRiskItem): ShapRow[] {
 
 export default function AiAdminPanel() {
   const navigate = useNavigate();
+  const currentUser = getCurrentUser();
+  const roleType = (currentUser?.role_type || '').toLowerCase();
+  const isAdmin = roleType === 'admin' || roleType === 'system_admin';
+
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [patientsData, setPatientsData] = useState<PatientRiskItem[]>([]);
   const [selectedPatientId, setSelectedPatientId] = useState<string>('');
@@ -332,7 +354,6 @@ export default function AiAdminPanel() {
     return buildPatientShapRows(currentPatient);
   }, [currentPatient]);
 
-  // 計算雙向 SHAP 圖的最大絕對值，讓正負 bar 比例對齊
   const maxShapAbs = useMemo(() => {
     const maxVal = patientShapRows.reduce((m, r) => Math.max(m, Math.abs(r.value)), 0);
     return Math.max(maxVal, 5);
@@ -360,12 +381,14 @@ export default function AiAdminPanel() {
   }, [currentPatient, simVitals]);
 
   const handleResetSimulator = () => {
+    if (isAdmin) return;
     if (currentPatient) {
       setSimVitals(currentPatient.vitals);
     }
   };
 
   const handleRecordSimulation = () => {
+    if (isAdmin) return;
     if (!currentPatient) return;
     const nowTime = new Date().toLocaleTimeString('zh-TW', { hour12: false });
     const entry: SimHistoryItem = {
@@ -900,7 +923,6 @@ export default function AiAdminPanel() {
               </div>
             </div>
 
-            {/* 雙向 SHAP 特徵貢獻分析（以中線 0 為界：正值向右、負值向左） */}
             <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>
@@ -934,7 +956,6 @@ export default function AiAdminPanel() {
                         {row.name}
                       </span>
 
-                      {/* 中線雙向軌道 */}
                       <div
                         style={{
                           position: 'relative',
@@ -945,7 +966,6 @@ export default function AiAdminPanel() {
                           overflow: 'hidden',
                         }}
                       >
-                        {/* 中央 0 基準線 */}
                         <div
                           style={{
                             position: 'absolute',
@@ -1041,11 +1061,27 @@ export default function AiAdminPanel() {
               </div>
             </div>
 
+            {isAdmin && (
+              <div
+                style={{
+                  backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                  border: '1px solid rgba(245, 158, 11, 0.4)',
+                  color: '#FCD34D',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  marginBottom: '16px',
+                }}
+              >
+                唯讀檢視模式：管理員帳號僅可檢視 Delta 模擬畫面，無法調整數值或記錄模擬。
+              </div>
+            )}
+
             <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px', marginBottom: '16px' }}>
-              <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '4px' }}>
+              <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '12px' }}>
                 生理數值調整
               </div>
-
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px' }}>
                 {[
@@ -1056,7 +1092,16 @@ export default function AiAdminPanel() {
                   { key: 'dbp' as const, label: 'DBP', base: currentPatient.vitals.dbp, min: 40, max: 140, step: 1 },
                   { key: 'spo2' as const, label: 'SpO2', base: currentPatient.vitals.spo2, min: 70, max: 100, step: 1 },
                 ].map((sl) => (
-                  <div key={sl.key} style={{ backgroundColor: '#090E1A', border: '1px solid #1E293B', borderRadius: '8px', padding: '12px' }}>
+                  <div
+                    key={sl.key}
+                    style={{
+                      backgroundColor: '#090E1A',
+                      border: '1px solid #1E293B',
+                      borderRadius: '8px',
+                      padding: '12px',
+                      opacity: isAdmin ? 0.65 : 1,
+                    }}
+                  >
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '8px' }}>
                       <span style={{ color: '#CBD5E1', fontWeight: 700 }}>
                         {sl.label}（原始 {sl.base}）
@@ -1071,13 +1116,19 @@ export default function AiAdminPanel() {
                       max={sl.max}
                       step={sl.step}
                       value={simVitals[sl.key]}
-                      onChange={(e) =>
+                      disabled={isAdmin}
+                      onChange={(e) => {
+                        if (isAdmin) return;
                         setSimVitals((prev) => ({
                           ...prev,
                           [sl.key]: Number(e.target.value),
-                        }))
-                      }
-                      style={{ width: '100%', accentColor: '#8B5CF6', cursor: 'pointer' }}
+                        }));
+                      }}
+                      style={{
+                        width: '100%',
+                        accentColor: '#8B5CF6',
+                        cursor: isAdmin ? 'not-allowed' : 'pointer',
+                      }}
                     />
                   </div>
                 ))}
@@ -1148,6 +1199,7 @@ export default function AiAdminPanel() {
                 <div style={{ display: 'flex', gap: '10px' }}>
                   <button
                     type="button"
+                    disabled={isAdmin}
                     onClick={handleResetSimulator}
                     style={{
                       display: 'inline-flex',
@@ -1157,10 +1209,11 @@ export default function AiAdminPanel() {
                       borderRadius: '8px',
                       border: '1px solid #334155',
                       backgroundColor: '#111827',
-                      color: '#CBD5E1',
+                      color: isAdmin ? '#64748B' : '#CBD5E1',
                       fontSize: '12px',
                       fontWeight: 700,
-                      cursor: 'pointer',
+                      cursor: isAdmin ? 'not-allowed' : 'pointer',
+                      opacity: isAdmin ? 0.55 : 1,
                     }}
                   >
                     <RotateCcw size={13} />
@@ -1169,6 +1222,7 @@ export default function AiAdminPanel() {
 
                   <button
                     type="button"
+                    disabled={isAdmin}
                     onClick={handleRecordSimulation}
                     style={{
                       flex: 1,
@@ -1176,10 +1230,11 @@ export default function AiAdminPanel() {
                       borderRadius: '8px',
                       border: '1px solid rgba(139, 92, 246, 0.5)',
                       backgroundColor: 'rgba(109, 40, 217, 0.35)',
-                      color: '#F8FAFC',
+                      color: isAdmin ? '#94A3B8' : '#F8FAFC',
                       fontSize: '12px',
                       fontWeight: 700,
-                      cursor: 'pointer',
+                      cursor: isAdmin ? 'not-allowed' : 'pointer',
+                      opacity: isAdmin ? 0.55 : 1,
                     }}
                   >
                     記錄此次模擬
