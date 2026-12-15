@@ -74,6 +74,12 @@ interface SimHistoryItem {
   delta: number;
 }
 
+function getDarkRiskColor(riskPct: number): string {
+  if (riskPct >= 15) return '#F87171';
+  if (riskPct >= 5) return '#FBBF24';
+  return '#34D399';
+}
+
 function parseAdmitMetrics(raw?: string | Record<string, string | number> | null, riskPct = 0) {
   let ward = 0;
   let icu = 0;
@@ -285,7 +291,7 @@ export default function AiAdminPanel() {
         highRiskCount: 0,
         avgAdmitRate: '0%',
         triageCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } as Record<number, number>,
-        riskBuckets: { low: 0, mid: 0, high: 0, critical: 0 },
+        riskBuckets: { low: 0, mid: 0, high: 0 },
         dispositions: { discharge: 0, ward: 0, icu: 0 },
         ageBuckets: { young: 0, middle: 0, senior: 0, elder: 0 },
         genders: { female: 0, male: 0 },
@@ -298,7 +304,7 @@ export default function AiAdminPanel() {
     let sumAdmitPct = 0;
 
     const triageCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-    const riskBuckets = { low: 0, mid: 0, high: 0, critical: 0 };
+    const riskBuckets = { low: 0, mid: 0, high: 0 };
     const dispositions = { discharge: 0, ward: 0, icu: 0 };
     const ageBuckets = { young: 0, middle: 0, senior: 0, elder: 0 };
     const genders = { female: 0, male: 0 };
@@ -306,15 +312,17 @@ export default function AiAdminPanel() {
 
     patientsData.forEach((p) => {
       sumRisk += p.riskPct;
-      if (p.riskPct >= 15) highRiskCount += 1;
+      if (p.riskPct >= 15) {
+        highRiskCount += 1;
+        riskBuckets.high += 1;
+      } else if (p.riskPct >= 5) {
+        riskBuckets.mid += 1;
+      } else {
+        riskBuckets.low += 1;
+      }
       sumAdmitPct += Math.min(100, p.wardPct + p.icuPct);
 
       if (p.triage >= 1 && p.triage <= 5) triageCounts[p.triage] += 1;
-
-      if (p.riskPct < 5) riskBuckets.low += 1;
-      else if (p.riskPct < 15) riskBuckets.mid += 1;
-      else if (p.riskPct < 50) riskBuckets.high += 1;
-      else riskBuckets.critical += 1;
 
       if (p.disposition.includes('ICU')) dispositions.icu += 1;
       else if (p.disposition.includes('一般病房')) dispositions.ward += 1;
@@ -698,13 +706,14 @@ export default function AiAdminPanel() {
                 <div style={{ fontSize: '13px', fontWeight: 700, color: '#F8FAFC', marginBottom: '4px' }}>
                   重症風險分布
                 </div>
-                <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '12px' }}>依 3 小時惡化風險分段</div>
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '16px', height: '115px', paddingTop: '10px' }}>
+                <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '12px' }}>
+                  依 3 小時惡化風險分段（&lt;5% 低 / 5-15% 中 / ≥15% 高）
+                </div>
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: '20px', height: '115px', padding: '10px 14px 0' }}>
                   {[
                     { label: '低於5%', count: dashboardStats.riskBuckets.low, color: '#34D399' },
-                    { label: '5-15%', count: dashboardStats.riskBuckets.mid, color: '#38BDF8' },
-                    { label: '15-50%', count: dashboardStats.riskBuckets.high, color: '#FB923C' },
-                    { label: '50%以上', count: dashboardStats.riskBuckets.critical, color: '#F87171' },
+                    { label: '5%-15%', count: dashboardStats.riskBuckets.mid, color: '#FBBF24' },
+                    { label: '15%以上', count: dashboardStats.riskBuckets.high, color: '#F87171' },
                   ].map((b) => {
                     const hPct =
                       dashboardStats.total > 0
@@ -727,7 +736,7 @@ export default function AiAdminPanel() {
                         </span>
                         <div
                           style={{
-                            width: '28px',
+                            width: '32px',
                             height: `${hPct}%`,
                             backgroundColor: b.color,
                             borderRadius: '4px 4px 0 0',
@@ -904,7 +913,7 @@ export default function AiAdminPanel() {
                     style={{
                       fontSize: '28px',
                       fontWeight: 900,
-                      color: currentPatient.riskPct >= 15 ? '#F87171' : '#34D399',
+                      color: getDarkRiskColor(currentPatient.riskPct),
                     }}
                   >
                     {currentPatient.riskPct}%

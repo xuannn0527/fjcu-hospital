@@ -4,9 +4,11 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { createClient } from '@supabase/supabase-js';
 import { useProcessedPatients } from '../context/useProcessedPatients';
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+import {
+  parseAdmitLabel,
+  getRiskLightInfo,
+  type AdmitDispositionLabel,
+} from './WaitingList';
 import {
   ArrowLeft,
   Bot,
@@ -16,8 +18,12 @@ import {
   AlertTriangle,
   ChevronRight,
   ChevronDown,
-  X
+  X,
 } from 'lucide-react';
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 interface XaiCardItem {
   label: string;
@@ -39,6 +45,8 @@ interface CurrentUser {
   default_view?: string;
 }
 
+const DEFAULT_DISPOSITION = '急診留觀室（繼續觀察 6-24 小時）';
+
 function getCurrentUser(): CurrentUser | null {
   try {
     const raw = localStorage.getItem('ed_cdss_user');
@@ -47,6 +55,34 @@ function getCurrentUser(): CurrentUser | null {
   } catch {
     return null;
   }
+}
+
+function mapDispositionSelectDefault(label: AdmitDispositionLabel): string {
+  if (label === 'ICU病房') return 'ICU 加護病房';
+  if (label === '一般病房') return '一般病房';
+  return DEFAULT_DISPOSITION;
+}
+
+function getRiskBadgeStyle(level: 'green' | 'yellow' | 'red') {
+  if (level === 'red') {
+    return {
+      badgeBg: '#FEF2F2',
+      badgeText: '#DC2626',
+      numberColor: '#DC2626',
+    };
+  }
+  if (level === 'yellow') {
+    return {
+      badgeBg: '#FFFBEB',
+      badgeText: '#B45309',
+      numberColor: '#D97706',
+    };
+  }
+  return {
+    badgeBg: '#ECFDF5',
+    badgeText: '#059669',
+    numberColor: '#059669',
+  };
 }
 
 export default function IntoConsult() {
@@ -99,12 +135,12 @@ export default function IntoConsult() {
   });
 
   const [decisionMode, setDecisionMode] = useState<'adopt' | 'stable' | 'unsuitable'>('adopt');
-  const [disposition, setDisposition] = useState('急診留觀室（繼續觀察 6-24 小時）');
+  const [disposition, setDisposition] = useState(DEFAULT_DISPOSITION);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [pendingFeedback, setPendingFeedback] = useState('');
 
-  // 依病患資料產生 XAI 特徵貢獻卡片（貼合截圖綠卡「降低風險 -X.XX」與紅卡「推升風險 +X.XX」）
+  // 依病患資料產生 XAI 特徵貢獻卡片
   const buildXaiCards = (p: any): XaiCardItem[] => {
     const hr = Number(p.hr) || 75;
     const rr = Number(p.rr) || 18;
@@ -172,7 +208,6 @@ export default function IntoConsult() {
       try {
         const numericId = Number(id);
 
-        // 先依 prediction_id 查詢，若查不到再改用 visit_id 查詢
         let predQuery = supabase.from('predictions').select('*');
         if (!Number.isNaN(numericId)) {
           predQuery = predQuery.or(`prediction_id.eq.${numericId},visit_id.eq.${numericId}`);
@@ -191,7 +226,6 @@ export default function IntoConsult() {
         const visitId = predRow.visit_id;
         const predictionId = predRow.prediction_id;
 
-        // 平行撈取：就診與病患基本資料、最新生命徵象、XAI 特徵貢獻、處置知識庫
         const [visitRes, vitalsRes, xaiRes, kbRes] = await Promise.all([
           supabase
             .from('ed_visits')
@@ -239,56 +273,12 @@ export default function IntoConsult() {
           : visitRow?.patients;
         const latestVital = vitalsRes.data?.[0];
 
-        // 解析 admit_distribution（相容純文字、比例字串與 JSON 格式）
-        let dispositionLabel = '不住院';
-        let defaultSelect = '急診留觀室（繼續觀察 6-24 小時）';
-        const rawDist = predRow.admit_distribution;
-
-        if (rawDist) {
-          if (typeof rawDist === 'string') {
-            const trimmed = rawDist.trim();
-            if (trimmed.startsWith('{')) {
-              try {
-                const distObj = JSON.parse(trimmed);
-                const icuVal = parseFloat(distObj['ICU'] ?? 0);
-                const wardVal = parseFloat(distObj['Ward'] ?? 0);
-                const dischargeVal = parseFloat(distObj['Discharged/Other'] ?? distObj['Discharged'] ?? 0);
-
-                if (icuVal >= wardVal && icuVal >= dischargeVal && icuVal > 0) {
-                  dispositionLabel = 'ICU病房';
-                  defaultSelect = 'ICU 加護病房';
-                } else if (wardVal > icuVal && wardVal >= dischargeVal && wardVal > 0) {
-                  dispositionLabel = '一般病房';
-                  defaultSelect = '一般病房';
-                }
-              } catch (e) {
-                console.error('JSON 解析動向失敗:', e);
-              }
-            } else {
-              if (/ICU/i.test(trimmed)) {
-                dispositionLabel = 'ICU病房';
-                defaultSelect = 'ICU 加護病房';
-              } else if (/Ward|一般病房/i.test(trimmed)) {
-                dispositionLabel = '一般病房';
-                defaultSelect = '一般病房';
-              }
-            }
-          } else if (typeof rawDist === 'object') {
-            const icuVal = parseFloat(rawDist['ICU'] ?? 0);
-            const wardVal = parseFloat(rawDist['Ward'] ?? 0);
-            if (icuVal >= wardVal && icuVal > 0) {
-              dispositionLabel = 'ICU病房';
-              defaultSelect = 'ICU 加護病房';
-            } else if (wardVal > 0) {
-              dispositionLabel = '一般病房';
-              defaultSelect = '一般病房';
-            }
-          }
-        }
-
-        if (dispositionLabel === '不住院' && Number(predRow.serious_risk_pct) >= 20) {
-          dispositionLabel = '評估住院';
-        }
+        const riskScore = Number(predRow.serious_risk_pct) || 0;
+        // 與候診首頁一致：僅輸出 'ICU病房' | '一般病房' | '不住院'
+        const dispositionLabel: AdmitDispositionLabel = parseAdmitLabel(
+          predRow.admit_distribution,
+          riskScore
+        );
 
         const vitalsObj = {
           temperature: latestVital?.t ?? '--',
@@ -320,7 +310,7 @@ export default function IntoConsult() {
             dbp: latestVital?.dbp,
             spo2: latestVital?.spo2,
             age: patientInfo?.age,
-            serious_risk_pct: predRow.serious_risk_pct,
+            serious_risk_pct: riskScore,
             triage_degree: visitRow?.triage_degree,
           });
         }
@@ -351,7 +341,7 @@ export default function IntoConsult() {
           patientInfo?.mrn ||
           `00${String(visitRow?.patient_id ?? visitId ?? predictionId).padStart(7, '0')}`;
 
-        setDisposition(defaultSelect);
+        setDisposition(mapDispositionSelectDefault(dispositionLabel));
         setPatient({
           id: String(visitRow?.excel_row_id ?? visitId ?? predictionId),
           mrn: String(resolvedMrn),
@@ -364,7 +354,7 @@ export default function IntoConsult() {
           level: visitRow?.triage_degree ?? '--',
           summary: visitRow?.complaint || '無特殊主訴紀錄',
           vitals: vitalsObj,
-          ai_risk_score: Number(predRow.serious_risk_pct) || 0,
+          ai_risk_score: riskScore,
           ai_disposition: dispositionLabel,
           xai_cards: xaiCards,
         });
@@ -431,7 +421,7 @@ export default function IntoConsult() {
 
   // 按「更換處置建議」時切換處置項目清單並重設勾選
   const handleReplaceSuggestion = () => {
-    setDbTreatments(null); // 切回手動輪替模式，才能切換不同方案
+    setDbTreatments(null);
     const nextIdx = (setIndex + 1) % treatmentSets.length;
     const nextList = treatmentSets[nextIdx];
     setSetIndex(nextIdx);
@@ -453,7 +443,11 @@ export default function IntoConsult() {
       nextSelected[item.title] = idx === 0;
     });
     setSelectedTreatments(nextSelected);
-    setDisposition('急診留觀室（繼續觀察 6-24 小時）');
+    setDisposition(
+      patient?.ai_disposition
+        ? mapDispositionSelectDefault(patient.ai_disposition)
+        : DEFAULT_DISPOSITION
+    );
     setShowXaiPanel(false);
   };
 
@@ -495,7 +489,9 @@ export default function IntoConsult() {
   };
 
   const checkedCount = currentTreatments.filter((t) => selectedTreatments[t.title]).length;
-  const isLowRisk = (patient?.ai_risk_score ?? 0) < 15;
+  const riskScoreValue = Number(patient?.ai_risk_score) || 0;
+  const riskLight = getRiskLightInfo(riskScoreValue);
+  const riskStyle = getRiskBadgeStyle(riskLight.level);
 
   const openSubmitModal = () => {
     const label =
@@ -727,15 +723,15 @@ export default function IntoConsult() {
                     </span>
                     <span
                       style={{
-                        backgroundColor: isLowRisk ? '#ECFDF5' : '#FEF2F2',
-                        color: isLowRisk ? '#059669' : '#DC2626',
+                        backgroundColor: riskStyle.badgeBg,
+                        color: riskStyle.badgeText,
                         fontSize: '11px',
                         fontWeight: 700,
                         padding: '2px 8px',
                         borderRadius: '999px',
                       }}
                     >
-                      ● {isLowRisk ? '低風險' : '高風險'}
+                      ● {riskLight.label}
                     </span>
                   </div>
 
@@ -744,11 +740,11 @@ export default function IntoConsult() {
                       style={{
                         fontSize: '34px',
                         fontWeight: 900,
-                        color: isLowRisk ? '#059669' : '#DC2626',
+                        color: riskStyle.numberColor,
                         lineHeight: 1.05,
                       }}
                     >
-                      {Number(patient.ai_risk_score).toFixed(2)}%
+                      {riskScoreValue.toFixed(2)}%
                     </span>
                     <span style={{ fontSize: '12px', color: '#64748B' }}>3小時內重症惡化機率</span>
                   </div>
@@ -927,7 +923,9 @@ export default function IntoConsult() {
                                 whiteSpace: 'nowrap',
                               }}
                             >
-                              {isUp ? `推升風險 +${Math.abs(card.impact).toFixed(2)}` : `降低風險 ${card.impact.toFixed(2)}`}
+                              {isUp
+                                ? `推升風險 +${Math.abs(card.impact).toFixed(2)}`
+                                : `降低風險 ${card.impact.toFixed(2)}`}
                             </span>
                           </div>
 
@@ -1182,7 +1180,7 @@ export default function IntoConsult() {
                     cursor: 'pointer',
                   }}
                 >
-                  <option value="急診留觀室（繼續觀察 6-24 小時）">急診留觀室（繼續觀察 6-24 小時）</option>
+                  <option value={DEFAULT_DISPOSITION}>{DEFAULT_DISPOSITION}</option>
                   <option value="ICU 加護病房">ICU 加護病房</option>
                   <option value="一般病房">一般病房</option>
                   <option value="離院返家">離院返家</option>
@@ -1232,22 +1230,22 @@ export default function IntoConsult() {
               <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>AI 惡化預測</span>
               <span
                 style={{
-                  backgroundColor: isLowRisk ? '#ECFDF5' : '#FEF2F2',
-                  color: isLowRisk ? '#059669' : '#DC2626',
+                  backgroundColor: riskStyle.badgeBg,
+                  color: riskStyle.badgeText,
                   fontSize: '11px',
                   fontWeight: 700,
                   padding: '3px 8px',
                   borderRadius: '999px',
                 }}
               >
-                ● {isLowRisk ? '低風險' : '高風險'}
+                ● {riskLight.label}
               </span>
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
               <div>
-                <div style={{ fontSize: '30px', fontWeight: 800, color: isLowRisk ? '#059669' : '#DC2626', lineHeight: 1.1 }}>
-                  {Number(patient.ai_risk_score).toFixed(2)}%
+                <div style={{ fontSize: '30px', fontWeight: 800, color: riskStyle.numberColor, lineHeight: 1.1 }}>
+                  {riskScoreValue.toFixed(2)}%
                 </div>
                 <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '4px' }}>3小時內重症惡化機率</div>
               </div>

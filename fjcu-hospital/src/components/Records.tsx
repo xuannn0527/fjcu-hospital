@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { useProcessedPatients } from '../context/useProcessedPatients';
+import { parseAdmitLabel, type AdmitDispositionLabel } from './WaitingList';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -25,7 +26,7 @@ interface RecordDetailItem {
   doctorNote: string;
   doctorName: string;
   riskPercent: number;
-  aiDispositionLabel: string;
+  aiDispositionLabel: AdmitDispositionLabel;
   treatments: { category: string; title: string }[];
   vitals: {
     t: string | number;
@@ -62,37 +63,10 @@ function formatShortListDate(dateStr: string): string {
   return dateStr || '12-11 20:37';
 }
 
-function parseAiDispositionLabel(rawDist: any, riskPct: number): string {
-  if (rawDist) {
-    if (typeof rawDist === 'string') {
-      const trimmed = rawDist.trim();
-      if (trimmed.startsWith('{')) {
-        try {
-          const obj = JSON.parse(trimmed);
-          const icuVal = parseFloat(obj['ICU'] ?? 0);
-          const wardVal = parseFloat(obj['Ward'] ?? 0);
-          const disVal = parseFloat(obj['Discharged/Other'] ?? obj['Discharged'] ?? 0);
-          if (icuVal >= wardVal && icuVal >= disVal && icuVal > 0) return 'ICU病房';
-          if (wardVal > icuVal && wardVal >= disVal && wardVal > 0) return '一般病房';
-          return '不住院';
-        } catch {
-          // fallback below
-        }
-      }
-      if (/ICU/i.test(trimmed)) return 'ICU病房';
-      if (/Ward|一般病房/i.test(trimmed)) return '一般病房';
-    } else if (typeof rawDist === 'object') {
-      const icuVal = parseFloat(rawDist['ICU'] ?? 0);
-      const wardVal = parseFloat(rawDist['Ward'] ?? 0);
-      if (icuVal >= wardVal && icuVal > 0) return 'ICU病房';
-      if (wardVal > 0) return '一般病房';
-    }
-  }
-  if (riskPct >= 20) return '評估住院';
-  return '不住院';
-}
-
-function normalizeOrdersList(rawOrders: any, fallbackCategory = '處置'): { category: string; title: string }[] {
+function normalizeOrdersList(
+  rawOrders: any,
+  fallbackCategory = '處置'
+): { category: string; title: string }[] {
   if (!rawOrders) return [];
   let list: any[] = [];
 
@@ -226,9 +200,11 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
         const recommendedOrders = normalizeOrdersList(d.recommended_orders, '建議處置');
         const treatments = selectedOrders.length > 0 ? selectedOrders : recommendedOrders;
 
-        const visitNum = Number(d.visit_id);
-const baseOffset = !Number.isNaN(visitNum) && visitNum > 0 ? visitNum - 1 : idx;
-const mrn = `00${(8877665 + baseOffset).toString().padStart(7, '0')}`;
+        // 優先使用 patients.mrn，確保與候診頁、看診頁一致
+        const fallbackCode = visit.patient_id ?? d.visit_id ?? idx + 1;
+        const mrn = patient.mrn
+          ? String(patient.mrn)
+          : `00${String(fallbackCode).padStart(7, '0')}`;
 
         const completedRaw = d.decided_at || d.created_at || d.updated_at || visit.arrival_time;
         const doctorDisplay =
@@ -251,7 +227,7 @@ const mrn = `00${(8877665 + baseOffset).toString().padStart(7, '0')}`;
           doctorNote: String(d.doctor_note ?? d.note ?? ''),
           doctorName: String(doctorDisplay),
           riskPercent: riskPct,
-          aiDispositionLabel: parseAiDispositionLabel(pred.admit_distribution, riskPct),
+          aiDispositionLabel: parseAdmitLabel(pred.admit_distribution, riskPct),
           treatments,
           vitals: {
             t: vital.t ?? '--',

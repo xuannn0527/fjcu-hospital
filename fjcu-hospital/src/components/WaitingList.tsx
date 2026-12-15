@@ -7,6 +7,16 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
+export type AdmitDispositionLabel = 'ICU病房' | '一般病房' | '不住院';
+
+export type RiskLightLevel = 'green' | 'yellow' | 'red';
+
+export interface RiskLightInfo {
+  level: RiskLightLevel;
+  label: '低風險' | '中風險' | '高風險';
+  color: string;
+}
+
 interface PredictionPatient {
   prediction_id: number;
   visit_id: number;
@@ -15,7 +25,7 @@ interface PredictionPatient {
   patient_name: string;
   triage_degree: number;
   serious_risk_pct: number;
-  admit_distribution?: string | Record<string, string> | null;
+  admit_distribution?: string | Record<string, string | number> | null;
   arrivalTime: string;
   medicalRecordNo: string;
   gender: string;
@@ -39,6 +49,46 @@ const triageColors: Record<number, string> = {
   5: '#3B82F6',
 };
 
+/**
+ * 3hr 惡化風險三段式燈號：
+ * - 綠燈（< 5%）：低風險
+ * - 黃燈（5% ~ 15%）：中風險
+ * - 紅燈（>= 15%）：高風險
+ */
+export function getRiskLightInfo(riskPct: number): RiskLightInfo {
+  if (riskPct >= 15) {
+    return {
+      level: 'red',
+      label: '高風險',
+      color: '#EF4444',
+    };
+  }
+  if (riskPct >= 5) {
+    return {
+      level: 'yellow',
+      label: '中風險',
+      color: '#EAB308',
+    };
+  }
+  return {
+    level: 'green',
+    label: '低風險',
+    color: '#10B981',
+  };
+}
+
+function getIsAdmin(): boolean {
+  try {
+    const raw = localStorage.getItem('ed_cdss_user');
+    if (!raw) return false;
+    const user = JSON.parse(raw);
+    const role = String(user?.role_type || '').toLowerCase();
+    return role === 'admin' || role === 'system_admin';
+  } catch {
+    return false;
+  }
+}
+
 function formatArrivalTime(raw?: string | null): string {
   if (!raw) return '--:--';
   const match = String(raw).match(/(\d{2}:\d{2})/);
@@ -50,38 +100,64 @@ function formatArrivalTime(raw?: string | null): string {
   return '--:--';
 }
 
-function parseAdmitLabel(raw?: string | Record<string, string> | null, riskPct = 0): string {
-  if (!raw) return riskPct > 50 ? 'ICU病房' : '未住院';
+/**
+ * 統一解析預測去向，僅回傳 'ICU病房' | '一般病房' | '不住院'
+ */
+export function parseAdmitLabel(
+  raw?: string | Record<string, string | number> | null,
+  riskPct = 0
+): AdmitDispositionLabel {
+  if (!raw) return riskPct >= 15 ? 'ICU病房' : '不住院';
+
   try {
     let obj: Record<string, string | number> | null = null;
+
     if (typeof raw === 'string') {
-      const normalized = raw.replace(/"\s+"/g, '", "');
-      obj = JSON.parse(normalized);
+      const trimmed = raw.trim();
+
+      if (trimmed.startsWith('{')) {
+        const normalized = trimmed
+          .replace(/"\s+"/g, '", "')
+          .replace(/\{\s*([A-Za-z0-9_/-]+)"\s*:/g, '{"$1":');
+        obj = JSON.parse(normalized);
+      } else {
+        if (/icu/i.test(trimmed)) return 'ICU病房';
+        if (/ward|一般病房/i.test(trimmed)) return '一般病房';
+        if (/discharge|不住院/i.test(trimmed)) return '不住院';
+      }
     } else if (typeof raw === 'object') {
       obj = raw;
     }
 
     if (obj && typeof obj === 'object') {
-      let bestKey = '';
-      let bestVal = -1;
+      let icuVal = 0;
+      let wardVal = 0;
+      let dischargeVal = 0;
+
       for (const [k, v] of Object.entries(obj)) {
-        const num = parseFloat(String(v).replace('%', ''));
-        if (!Number.isNaN(num) && num > bestVal) {
-          bestVal = num;
-          bestKey = k;
-        }
+        const num = parseFloat(String(v).replace('%', '').trim());
+        if (Number.isNaN(num)) continue;
+        const keyLower = k.toLowerCase();
+        if (keyLower.includes('icu')) icuVal = num;
+        else if (keyLower.includes('ward')) wardVal = num;
+        else if (keyLower.includes('discharge')) dischargeVal = num;
       }
-      if (bestKey) {
-        if (bestKey.toLowerCase().includes('ward')) return '一般病房';
-        if (bestKey.toLowerCase().includes('icu')) return 'ICU病房';
-        if (bestKey.toLowerCase().includes('discharge')) return '未住院';
-        return bestKey;
+
+      if (icuVal > 0 || wardVal > 0 || dischargeVal > 0) {
+        if (icuVal >= wardVal && icuVal >= dischargeVal) return 'ICU病房';
+        if (wardVal > icuVal && wardVal >= dischargeVal) return '一般病房';
+        return '不住院';
       }
     }
   } catch {
-    // fallback below
+    if (typeof raw === 'string') {
+      if (/icu/i.test(raw)) return 'ICU病房';
+      if (/ward|一般病房/i.test(raw)) return '一般病房';
+      if (/discharge|不住院/i.test(raw)) return '不住院';
+    }
   }
-  return riskPct > 50 ? 'ICU病房' : '未住院';
+
+  return riskPct >= 15 ? 'ICU病房' : '不住院';
 }
 
 export default function WaitingList() {
@@ -89,6 +165,7 @@ export default function WaitingList() {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const navigate = useNavigate();
+  const isAdmin = getIsAdmin();
 
   const [selectedLevel, setSelectedLevel] = useState<number | null>(null);
   const [sortConfig, setSortConfig] = useState<{
@@ -145,25 +222,29 @@ export default function WaitingList() {
           predMap.set(Number(pr.visit_id), pr);
         });
 
-        // 排除已完成（visit_status === 'completed' 或已存在於 decisions）的病患
         const waitingVisits = visits.filter((visit: Record<string, any>) => {
           const vId = Number(visit.visit_id);
           const status = String(visit.visit_status || '').toLowerCase();
           return status !== 'completed' && !decidedVisitIds.has(vId);
         });
 
-        const merged: PredictionPatient[] = waitingVisits.map((visit: Record<string, any>, idx: number) => {
+        const merged: PredictionPatient[] = waitingVisits.map((visit: Record<string, any>) => {
           const visitId = Number(visit.visit_id);
           const patientId = Number(visit.patient_id);
           const pInfo = patientMap.get(patientId) || {};
           const vInfo = vitalMap.get(visitId) || {};
           const prInfo = predMap.get(visitId) || {};
 
+          const predictionId = Number(prInfo.prediction_id ?? visitId);
           const excelRowId = Number(visit.excel_row_id ?? visitId);
           const riskPct = Number(prInfo.serious_risk_pct ?? 0);
 
+          const resolvedMrn =
+            pInfo.mrn ||
+            `00${String(visit.patient_id ?? visitId ?? predictionId).padStart(7, '0')}`;
+
           return {
-            prediction_id: Number(prInfo.prediction_id ?? visitId),
+            prediction_id: predictionId,
             visit_id: visitId,
             patient_id: patientId,
             excel_row_id: excelRowId,
@@ -172,7 +253,7 @@ export default function WaitingList() {
             serious_risk_pct: Number.isFinite(riskPct) ? riskPct : 0,
             admit_distribution: prInfo.admit_distribution ?? null,
             arrivalTime: formatArrivalTime(visit.arrival_time),
-            medicalRecordNo: `00${(8877665 + idx).toString().padStart(7, '0')}`,
+            medicalRecordNo: String(resolvedMrn),
             gender: pInfo.gender || '-',
             age: Number(pInfo.age ?? 0),
             complaint: visit.complaint || '無特殊主訴紀錄',
@@ -464,8 +545,7 @@ export default function WaitingList() {
                   patient.admit_distribution,
                   patient.serious_risk_pct
                 );
-                const riskColor =
-                  patient.serious_risk_pct > 50 ? '#EF4444' : '#10B981';
+                const riskLight = getRiskLightInfo(patient.serious_risk_pct);
 
                 return (
                   <div
@@ -563,18 +643,22 @@ export default function WaitingList() {
                         <div
                           style={{
                             flex: 1,
-                            border: `1px solid ${riskColor}33`,
-                            backgroundColor: `${riskColor}11`,
+                            border: `1px solid ${riskLight.color}44`,
+                            backgroundColor: `${riskLight.color}14`,
                             borderRadius: '4px',
                             padding: '4px',
                             textAlign: 'center',
                           }}
                         >
-                          <div style={{ fontSize: '10px', color: riskColor }}>
+                          <div style={{ fontSize: '10px', color: riskLight.color }}>
                             3hr 惡化預測
                           </div>
                           <div
-                            style={{ fontSize: '15px', fontWeight: 'bold', color: riskColor }}
+                            style={{
+                              fontSize: '15px',
+                              fontWeight: 'bold',
+                              color: riskLight.color,
+                            }}
                           >
                             {patient.serious_risk_pct}%
                           </div>
@@ -605,31 +689,33 @@ export default function WaitingList() {
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
+                        disabled={isAdmin}
+                        onClick={() => {
+                          if (isAdmin) return;
                           navigate(`/into-consult/${patient.prediction_id}`, {
                             state: { patient },
-                          })
-                        }
+                          });
+                        }}
                         style={{
                           width: '100%',
                           padding: '6px',
-                          border: '1px solid #3B82F6',
-                          backgroundColor: '#fff',
-                          color: '#3B82F6',
+                          border: `1px solid ${isAdmin ? '#CBD5E1' : '#3B82F6'}`,
+                          backgroundColor: isAdmin ? '#F1F5F9' : '#fff',
+                          color: isAdmin ? '#94A3B8' : '#3B82F6',
                           borderRadius: '4px',
                           fontSize: '13px',
-                          cursor: 'pointer',
+                          cursor: isAdmin ? 'not-allowed' : 'pointer',
                           fontWeight: 'bold',
                           transition: '0.2s',
                         }}
                         onMouseOver={(e) => {
-                          e.currentTarget.style.backgroundColor = '#EFF6FF';
+                          if (!isAdmin) e.currentTarget.style.backgroundColor = '#EFF6FF';
                         }}
                         onMouseOut={(e) => {
-                          e.currentTarget.style.backgroundColor = '#fff';
+                          if (!isAdmin) e.currentTarget.style.backgroundColor = '#fff';
                         }}
                       >
-                        進入看診
+                        {isAdmin ? '僅供檢視' : '進入看診'}
                       </button>
                     </div>
                   </div>
