@@ -1,13 +1,13 @@
-/* 看診頁 - 支援「查詢依據」展開/彈出 XAI 依據面板，與「更換處置建議」切換處置清單(已串接資料庫) */
+/* 看診頁 - 已對齊 WaitingList.tsx 改為 AI 預後去向（admit_distribution）顯示，支援「查詢依據」展開模型參考面板與「更換處置建議」 */
 
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { createClient } from '@supabase/supabase-js';
 import { useProcessedPatients } from '../context/useProcessedPatients';
 import {
-  parseAdmitLabel,
-  getRiskLightInfo,
+  parseAdmitMetrics,
   type AdmitDispositionLabel,
+  type AdmitMetrics,
 } from './WaitingList';
 import {
   ArrowLeft,
@@ -25,7 +25,7 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-interface XaiCardItem {
+interface ReferenceCardItem {
   label: string;
   impact: number;
   direction: 'up' | 'down';
@@ -63,25 +63,28 @@ function mapDispositionSelectDefault(label: AdmitDispositionLabel): string {
   return DEFAULT_DISPOSITION;
 }
 
-function getRiskBadgeStyle(level: 'green' | 'yellow' | 'red') {
-  if (level === 'red') {
+function getAdmitBadgeStyle(label: AdmitDispositionLabel) {
+  if (label === 'ICU病房') {
     return {
       badgeBg: '#FEF2F2',
       badgeText: '#DC2626',
-      numberColor: '#DC2626',
+      border: '#FCA5A5',
+      barColor: '#EF4444',
     };
   }
-  if (level === 'yellow') {
+  if (label === '一般病房') {
     return {
       badgeBg: '#FFFBEB',
       badgeText: '#B45309',
-      numberColor: '#D97706',
+      border: '#FCD34D',
+      barColor: '#F59E0B',
     };
   }
   return {
     badgeBg: '#ECFDF5',
     badgeText: '#059669',
-    numberColor: '#059669',
+    border: '#6EE7B7',
+    barColor: '#10B981',
   };
 }
 
@@ -97,9 +100,9 @@ export default function IntoConsult() {
   const [loading, setLoading] = useState<boolean>(true);
   const [patient, setPatient] = useState<any>(null);
 
-  // 「查詢依據」展開區塊與可收合 XAI 卡片狀態
-  const [showXaiPanel, setShowXaiPanel] = useState<boolean>(false);
-  const [isXaiCollapsed, setIsXaiCollapsed] = useState<boolean>(false);
+  // 「查詢依據」展開區塊與可收合模型參考卡片狀態
+  const [showReferencePanel, setShowReferencePanel] = useState<boolean>(false);
+  const [isReferenceCollapsed, setIsReferenceCollapsed] = useState<boolean>(false);
 
   // 多組處置建議方案（按「更換處置建議」時輪替切換）
   const treatmentSets: TreatmentItem[][] = [
@@ -140,57 +143,7 @@ export default function IntoConsult() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [pendingFeedback, setPendingFeedback] = useState('');
 
-  // 依病患資料產生 XAI 特徵貢獻卡片
-  const buildXaiCards = (p: any): XaiCardItem[] => {
-    const hr = Number(p.hr) || 75;
-    const rr = Number(p.rr) || 18;
-    const spo2 = Number(p.spo2) || 98;
-    const temp = Number(p.t) || 36.6;
-    const sbp = Number(p.sbp) || 120;
-    const dbp = Number(p.dbp) || 75;
-    const age = Number(p.age) || 45;
-
-    const spo2Item: XaiCardItem =
-      spo2 < 95
-        ? { label: `血氧${spo2}%`, impact: Number(((96 - spo2) * 0.45).toFixed(2)), direction: 'up' }
-        : { label: `血氧${spo2}%`, impact: Number((-(spo2 - 96) * 0.43).toFixed(2)), direction: 'down' };
-
-    const rrItem: XaiCardItem =
-      rr > 20
-        ? { label: `呼吸速率${rr} 次/分`, impact: Number(((rr - 20) * 0.55).toFixed(2)), direction: 'up' }
-        : { label: `呼吸速率${rr} 次/分`, impact: Number((-(21 - rr) * 0.85).toFixed(2)), direction: 'down' };
-
-    const ageItem: XaiCardItem =
-      age >= 70
-        ? { label: `年齡${age} 歲`, impact: Number(((age - 65) * 0.14).toFixed(2)), direction: 'up' }
-        : { label: `年齡${age} 歲`, impact: -0.61, direction: 'down' };
-
-    const complaintItem: XaiCardItem =
-      Number(p.serious_risk_pct) >= 20 || Number(p.triage_degree) <= 1
-        ? { label: '主訴', impact: 1.45, direction: 'up' }
-        : { label: '主訴', impact: -0.68, direction: 'down' };
-
-    const bpItem: XaiCardItem =
-      sbp < 95 || dbp < 60
-        ? { label: `血壓${sbp} / ${dbp} mmHg`, impact: 1.25, direction: 'up' }
-        : { label: `血壓${sbp} / ${dbp} mmHg`, impact: -0.24, direction: 'down' };
-
-    const hrItem: XaiCardItem =
-      hr < 60
-        ? { label: `心跳${hr} bpm`, impact: Number(((60 - hr) * 0.936).toFixed(2)), direction: 'up' }
-        : hr > 105
-        ? { label: `心跳${hr} bpm`, impact: Number(((hr - 100) * 0.14).toFixed(2)), direction: 'up' }
-        : { label: `心跳${hr} bpm`, impact: -0.42, direction: 'down' };
-
-    const tempItem: XaiCardItem =
-      temp >= 38.0
-        ? { label: `體溫${temp} °C`, impact: Number(((temp - 37.2) * 0.65).toFixed(2)), direction: 'up' }
-        : { label: `體溫${temp} °C`, impact: -1.21, direction: 'down' };
-
-    return [spo2Item, rrItem, ageItem, complaintItem, bpItem, hrItem, tempItem];
-  };
-
-  // 1. 讀取病患預測主資料 + XAI (feature_contribs) + 處置建議 (treatment_kb)
+  // 1. 讀取病患預測主資料 + 資料庫特徵貢獻 (feature_contribs) + 處置建議 (treatment_kb)
   useEffect(() => {
     if (isAdmin) {
       setLoading(false);
@@ -226,7 +179,7 @@ export default function IntoConsult() {
         const visitId = predRow.visit_id;
         const predictionId = predRow.prediction_id;
 
-        const [visitRes, vitalsRes, xaiRes, kbRes] = await Promise.all([
+        const [visitRes, vitalsRes, contribsRes, kbRes] = await Promise.all([
           supabase
             .from('ed_visits')
             .select(`
@@ -274,11 +227,11 @@ export default function IntoConsult() {
         const latestVital = vitalsRes.data?.[0];
 
         const riskScore = Number(predRow.serious_risk_pct) || 0;
-        // 與候診首頁一致：僅輸出 'ICU病房' | '一般病房' | '不住院'
-        const dispositionLabel: AdmitDispositionLabel = parseAdmitLabel(
+        const admitMetrics: AdmitMetrics = parseAdmitMetrics(
           predRow.admit_distribution,
           riskScore
         );
+        const dispositionLabel: AdmitDispositionLabel = admitMetrics.label;
 
         const vitalsObj = {
           temperature: latestVital?.t ?? '--',
@@ -289,9 +242,10 @@ export default function IntoConsult() {
           spo2: latestVital?.spo2 ?? '--',
         };
 
-        let xaiCards: XaiCardItem[] = [];
-        if (!xaiRes.error && xaiRes.data && xaiRes.data.length > 0) {
-          xaiCards = xaiRes.data.map((row) => {
+        // 僅在資料庫 feature_contribs 有實際紀錄時顯示卡片；無資料則留空並改顯示參考生命徵象
+        let referenceCards: ReferenceCardItem[] = [];
+        if (!contribsRes.error && contribsRes.data && contribsRes.data.length > 0) {
+          referenceCards = contribsRes.data.map((row) => {
             const score = Number(row.contribution_score) || 0;
             return {
               label: row.feature_value
@@ -300,18 +254,6 @@ export default function IntoConsult() {
               impact: score,
               direction: score >= 0 ? 'up' : 'down',
             };
-          });
-        } else {
-          xaiCards = buildXaiCards({
-            t: latestVital?.t,
-            hr: latestVital?.hr,
-            rr: latestVital?.rr,
-            sbp: latestVital?.sbp,
-            dbp: latestVital?.dbp,
-            spo2: latestVital?.spo2,
-            age: patientInfo?.age,
-            serious_risk_pct: riskScore,
-            triage_degree: visitRow?.triage_degree,
           });
         }
 
@@ -356,7 +298,8 @@ export default function IntoConsult() {
           vitals: vitalsObj,
           ai_risk_score: riskScore,
           ai_disposition: dispositionLabel,
-          xai_cards: xaiCards,
+          admit_metrics: admitMetrics,
+          reference_cards: referenceCards,
         });
       } catch (err) {
         console.error('讀取看診資料失敗:', err);
@@ -448,7 +391,7 @@ export default function IntoConsult() {
         ? mapDispositionSelectDefault(patient.ai_disposition)
         : DEFAULT_DISPOSITION
     );
-    setShowXaiPanel(false);
+    setShowReferencePanel(false);
   };
 
   const getCategoryBadgeStyle = (category: TreatmentItem['category']) => {
@@ -489,9 +432,14 @@ export default function IntoConsult() {
   };
 
   const checkedCount = currentTreatments.filter((t) => selectedTreatments[t.title]).length;
-  const riskScoreValue = Number(patient?.ai_risk_score) || 0;
-  const riskLight = getRiskLightInfo(riskScoreValue);
-  const riskStyle = getRiskBadgeStyle(riskLight.level);
+
+  const admitMetrics: AdmitMetrics = patient?.admit_metrics ?? {
+    label: '一般病房',
+    icuPct: 0,
+    wardPct: 0,
+    dischargePct: 0,
+  };
+  const admitStyle = getAdmitBadgeStyle(admitMetrics.label);
 
   const openSubmitModal = () => {
     const label =
@@ -552,7 +500,7 @@ export default function IntoConsult() {
       age: Number(patient.age) || 0,
       triageLevel: Number(patient.level) || 0,
       complaint: patient.summary || '未提供主訴',
-      riskPercent: Number(patient.ai_risk_score) || 0,
+      riskPercent: Number(admitMetrics.icuPct) || 0,
       decision: pendingFeedback,
       doctorNote: '',
       treatments: checkedItems,
@@ -696,7 +644,7 @@ export default function IntoConsult() {
       >
         {/* 左側欄位 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0 }}>
-          {showXaiPanel && (
+          {showReferencePanel && (
             <div
               style={{
                 backgroundColor: 'white',
@@ -719,77 +667,34 @@ export default function IntoConsult() {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
                     <span style={{ fontSize: '14px', fontWeight: 800, color: '#0F172A' }}>
-                      AI 惡化預測
-                    </span>
-                    <span
-                      style={{
-                        backgroundColor: riskStyle.badgeBg,
-                        color: riskStyle.badgeText,
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: '999px',
-                      }}
-                    >
-                      ● {riskLight.label}
+                      預後評估
                     </span>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
-                    <span
-                      style={{
-                        fontSize: '34px',
-                        fontWeight: 900,
-                        color: riskStyle.numberColor,
-                        lineHeight: 1.05,
-                      }}
-                    >
-                      {riskScoreValue.toFixed(2)}%
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '16px', flexWrap: 'wrap', marginTop: '6px' }}>
+                    <span style={{ fontSize: '26px', fontWeight: 900, color: admitStyle.badgeText, lineHeight: 1.05 }}>
+                      {admitMetrics.label}
                     </span>
-                    <span style={{ fontSize: '12px', color: '#64748B' }}>3小時內重症惡化機率</span>
-                  </div>
-
-                  <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '8px' }}>
-                    ⓘ AI 建議僅供臨床輔助參考，最終處置以醫師判斷為準
+                    <span style={{ fontSize: '13px', color: '#475569', fontWeight: 600 }}>
+                      ICU {admitMetrics.icuPct}% · 一般病房 {admitMetrics.wardPct}%
+                    </span>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
-                      系統預測病患歸向
-                    </div>
-                    <span
-                      style={{
-                        display: 'inline-block',
-                        padding: '7px 16px',
-                        borderRadius: '8px',
-                        border: '1px solid #CBD5E1',
-                        backgroundColor: '#F8FAFC',
-                        color: '#1E293B',
-                        fontSize: '13px',
-                        fontWeight: 700,
-                      }}
-                    >
-                      {patient.ai_disposition}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowXaiPanel(false)}
-                    title="關閉依據面板"
-                    style={{
-                      border: 'none',
-                      background: 'transparent',
-                      color: '#94A3B8',
-                      cursor: 'pointer',
-                      padding: '4px',
-                    }}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowReferencePanel(false)}
+                  title="關閉依據面板"
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#94A3B8',
+                    cursor: 'pointer',
+                    padding: '4px',
+                  }}
+                >
+                  <X size={16} />
+                </button>
               </div>
 
               <div
@@ -802,7 +707,7 @@ export default function IntoConsult() {
               >
                 <button
                   type="button"
-                  onClick={() => setIsXaiCollapsed((prev) => !prev)}
+                  onClick={() => setIsReferenceCollapsed((prev) => !prev)}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -816,8 +721,8 @@ export default function IntoConsult() {
                     padding: 0,
                   }}
                 >
-                  {isXaiCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                  <span>收合 XAI 判斷依據與模型共識</span>
+                  {isReferenceCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                  <span>收合模型參考依據</span>
                 </button>
 
                 <span
@@ -831,11 +736,11 @@ export default function IntoConsult() {
                     borderRadius: '6px',
                   }}
                 >
-                  RF / XGB / KNN 安全
+                  預後模型
                 </span>
               </div>
-
-              {!isXaiCollapsed && (
+              
+              {!isReferenceCollapsed && (
                 <div
                   style={{
                     backgroundColor: '#FFFBEB',
@@ -853,7 +758,7 @@ export default function IntoConsult() {
                     }}
                   >
                     <span style={{ fontSize: '14px', fontWeight: 800, color: '#B45309' }}>
-                      AI 判斷核心依據 (XAI)
+                      模型參考依據
                     </span>
                     <span
                       style={{
@@ -865,96 +770,126 @@ export default function IntoConsult() {
                         borderRadius: '6px',
                       }}
                     >
-                      特徵貢獻度
+                      指標摘要
                     </span>
                   </div>
 
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                      gap: '10px',
-                    }}
-                  >
-                    {(patient.xai_cards || []).map((card: XaiCardItem, i: number) => {
-                      const isUp = card.direction === 'up';
-                      const barWidth = Math.min(Math.max(Math.abs(card.impact) * 28, 12), 100);
-                      return (
-                        <div
-                          key={i}
-                          style={{
-                            backgroundColor: isUp ? '#FFF1F2' : '#ECFDF5',
-                            border: `1px solid ${isUp ? '#FECDD3' : '#A7F3D0'}`,
-                            borderRadius: '8px',
-                            padding: '10px 12px',
-                          }}
-                        >
+                  {(patient.reference_cards || []).length === 0 ? (
+                    <div
+                      style={{
+                        backgroundColor: 'white',
+                        border: '1px solid #FDE68A',
+                        borderRadius: '8px',
+                        padding: '14px 16px',
+                      }}
+                    >
+                      <div style={{ fontSize: '13px', fontWeight: 700, color: '#92400E', marginBottom: '10px' }}>
+                        尚無特徵貢獻紀錄
+                      </div>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                          gap: '8px',
+                          fontSize: '12px',
+                          color: '#334155',
+                        }}
+                      >
+                        <div>檢傷級數：{patient.level} 級</div>
+                        <div>體溫：{patient.vitals?.temperature ?? '--'} °C</div>
+                        <div>心跳：{patient.vitals?.heartRate ?? '--'} bpm</div>
+                        <div>呼吸：{patient.vitals?.respiratoryRate ?? '--'} 次/分</div>
+                        <div>
+                          血壓：{patient.vitals?.systolicBloodPressure ?? '--'} /{' '}
+                          {patient.vitals?.diastolicBloodPressure ?? '--'} mmHg
+                        </div>
+                        <div>血氧：{patient.vitals?.spo2 ?? '--'}%</div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                        gap: '10px',
+                      }}
+                    >
+                      {(patient.reference_cards || []).map((card: ReferenceCardItem, i: number) => {
+                        const isUp = card.direction === 'up';
+                        const barWidth = Math.min(Math.max(Math.abs(card.impact) * 28, 12), 100);
+                        return (
                           <div
+                            key={i}
                             style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: '6px',
-                              marginBottom: '8px',
-                            }}
-                          >
-                            <span
-                              style={{
-                                fontSize: '12px',
-                                fontWeight: 700,
-                                color: '#1E293B',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                              }}
-                              title={card.label}
-                            >
-                              {card.label}
-                            </span>
-
-                            <span
-                              style={{
-                                backgroundColor: isUp ? '#FFE4E6' : '#D1FAE5',
-                                color: isUp ? '#BE123C' : '#047857',
-                                fontSize: '11px',
-                                fontWeight: 700,
-                                padding: '2px 7px',
-                                borderRadius: '999px',
-                                whiteSpace: 'nowrap',
-                              }}
-                            >
-                              {isUp
-                                ? `推升風險 +${Math.abs(card.impact).toFixed(2)}`
-                                : `降低風險 ${card.impact.toFixed(2)}`}
-                            </span>
-                          </div>
-
-                          <div
-                            style={{
-                              height: '4px',
-                              width: '100%',
-                              backgroundColor: isUp ? '#FECDD3' : '#A7F3D0',
-                              borderRadius: '999px',
-                              overflow: 'hidden',
+                              backgroundColor: isUp ? '#FFF1F2' : '#ECFDF5',
+                              border: `1px solid ${isUp ? '#FECDD3' : '#A7F3D0'}`,
+                              borderRadius: '8px',
+                              padding: '10px 12px',
                             }}
                           >
                             <div
                               style={{
-                                height: '100%',
-                                width: `${barWidth}%`,
-                                backgroundColor: isUp ? '#E11D48' : '#10B981',
-                                borderRadius: '999px',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '6px',
+                                marginBottom: '8px',
                               }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            >
+                              <span
+                                style={{
+                                  fontSize: '12px',
+                                  fontWeight: 700,
+                                  color: '#1E293B',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={card.label}
+                              >
+                                {card.label}
+                              </span>
 
-                  <div style={{ fontSize: '11px', color: '#D97706', marginTop: '12px' }}>
-                    SHAP 正值代表推升模型風險輸出，負值代表降低模型風險輸出。
-                  </div>
+                              <span
+                                style={{
+                                  backgroundColor: isUp ? '#FFE4E6' : '#D1FAE5',
+                                  color: isUp ? '#BE123C' : '#047857',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  padding: '2px 7px',
+                                  borderRadius: '999px',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {isUp
+                                  ? `推升重症 +${Math.abs(card.impact).toFixed(2)}`
+                                  : `降低重症 ${card.impact.toFixed(2)}`}
+                              </span>
+                            </div>
+
+                            <div
+                              style={{
+                                height: '4px',
+                                width: '100%',
+                                backgroundColor: isUp ? '#FECDD3' : '#A7F3D0',
+                                borderRadius: '999px',
+                                overflow: 'hidden',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  height: '100%',
+                                  width: `${barWidth}%`,
+                                  backgroundColor: isUp ? '#E11D48' : '#10B981',
+                                  borderRadius: '999px',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1215,7 +1150,7 @@ export default function IntoConsult() {
           </div>
         </div>
 
-        {/* 右側邊欄：AI 惡化預測卡片 + AI 快捷控制器 */}
+        {/* 右側邊欄：AI 預後去向卡片 + AI 快捷控制器 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div
             style={{
@@ -1227,45 +1162,35 @@ export default function IntoConsult() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>AI 惡化預測</span>
-              <span
-                style={{
-                  backgroundColor: riskStyle.badgeBg,
-                  color: riskStyle.badgeText,
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  padding: '3px 8px',
-                  borderRadius: '999px',
-                }}
-              >
-                ● {riskLight.label}
-              </span>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>預後評估</span>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+            <div style={{ marginBottom: '14px' }}>
+              <div style={{ fontSize: '24px', fontWeight: 800, color: admitStyle.badgeText, lineHeight: 1.2 }}>
+                {admitMetrics.label}
+              </div>
+            </div>
+
+            {/* ICU / 一般病房機率分布條 */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div>
-                <div style={{ fontSize: '30px', fontWeight: 800, color: riskStyle.numberColor, lineHeight: 1.1 }}>
-                  {riskScoreValue.toFixed(2)}%
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#475569', marginBottom: '4px' }}>
+                  <span>ICU 加護病房</span>
+                  <strong style={{ color: '#DC2626' }}>{admitMetrics.icuPct}%</strong>
                 </div>
-                <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '4px' }}>3小時內重症惡化機率</div>
+                <div style={{ height: '6px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
+                  <div style={{ width: `${admitMetrics.icuPct}%`, height: '100%', backgroundColor: '#EF4444', borderRadius: '999px' }} />
+                </div>
               </div>
 
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>系統預測病患歸向</div>
-                <span
-                  style={{
-                    display: 'inline-block',
-                    padding: '6px 14px',
-                    borderRadius: '8px',
-                    border: '1px solid #CBD5E1',
-                    backgroundColor: '#F8FAFC',
-                    color: '#1E293B',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                  }}
-                >
-                  {patient.ai_disposition}
-                </span>
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#475569', marginBottom: '4px' }}>
+                  <span>一般病房</span>
+                  <strong style={{ color: '#D97706' }}>{admitMetrics.wardPct}%</strong>
+                </div>
+                <div style={{ height: '6px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
+                  <div style={{ width: `${admitMetrics.wardPct}%`, height: '100%', backgroundColor: '#F59E0B', borderRadius: '999px' }} />
+                </div>
               </div>
             </div>
           </div>
@@ -1295,7 +1220,7 @@ export default function IntoConsult() {
                 >
                   <Bot size={14} />
                 </span>
-                <span style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>AI 快捷控制器</span>
+                <span style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>快捷控制器</span>
               </div>
 
               <button
@@ -1324,8 +1249,8 @@ export default function IntoConsult() {
               <button
                 type="button"
                 onClick={() => {
-                  setShowXaiPanel(true);
-                  setIsXaiCollapsed(false);
+                  setShowReferencePanel(true);
+                  setIsReferenceCollapsed(false);
                 }}
                 style={{
                   width: '100%',

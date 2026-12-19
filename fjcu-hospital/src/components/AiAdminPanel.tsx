@@ -9,13 +9,14 @@ import {
   ArrowLeft,
   RotateCcw,
   ShieldCheck,
+  Trees,
 } from 'lucide-react';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-type AdminTab = 'dashboard' | 'shap' | 'simulator';
+type AdminTab = 'dashboard' | 'model' | 'simulator';
 
 interface CurrentUser {
   user_id?: number;
@@ -60,51 +61,99 @@ interface PatientRiskItem {
   };
 }
 
-interface ShapRow {
-  name: string;
-  value: number;
+interface FeatureImportanceItem {
+  key: string;
+  label: string;
+  weight: number; // 0~100 展示用相對重要度
+  note: string;
 }
 
 interface SimHistoryItem {
   id: string;
   time: string;
   patientLabel: string;
-  baseRisk: number;
-  simRisk: number;
+  baseDisposition: string;
+  baseIcu: number;
+  simIcu: number;
   delta: number;
 }
 
-function getDarkRiskColor(riskPct: number): string {
-  if (riskPct >= 15) return '#F87171';
-  if (riskPct >= 5) return '#FBBF24';
+interface TreeNodeSpec {
+  id: string;
+  title: string;
+  subtitle: string;
+  meta?: string;
+  x: number; // SVG 座標中心 X
+  y: number; // SVG 座標頂部 Y
+  tone: 'neutral' | 'alert' | 'warn' | 'ok';
+  isLeaf?: boolean;
+}
+
+interface TreeEdgeSpec {
+  from: string;
+  to: string;
+  label?: string;
+}
+
+const XGB_FEATURE_IMPORTANCE: FeatureImportanceItem[] = [
+  { key: 'triage_degree', label: '檢傷級數 (degree)', weight: 95, note: '決策樹重要度 0.527' },
+  { key: 'hr', label: '心跳 (HR)', weight: 65, note: '決策樹重要度 0.251' },
+  { key: 'age', label: '年齡 (age)', weight: 58, note: '決策樹重要度 0.222' },
+  { key: 'spo2', label: '血氧飽和度 (SpO2)', weight: 46, note: '臨床生命徵象對照' },
+  { key: 'rr', label: '呼吸速率 (RR)', weight: 40, note: '臨床生命徵象對照' },
+  { key: 'sbp', label: '收縮壓 (SBP)', weight: 36, note: '臨床生命徵象對照' },
+  { key: 'dbp', label: '舒張壓 (DBP)', weight: 28, note: '臨床生命徵象對照' },
+  { key: 't', label: '體溫 (T)', weight: 25, note: '臨床生命徵象對照' },
+  { key: 'sex', label: '性別 (sex)', weight: 20, note: '數值編碼輸入特徵' },
+];
+
+const MODEL_BENCHMARKS = [
+  { model: 'XGBoost（目前採用）', macroF1: '0.719', icuF1: '0.497', logLoss: '0.262', acc: '0.895' },
+  { model: 'CatBoost（基準對照）', macroF1: '0.709', icuF1: '0.492', logLoss: '0.274', acc: '-' },
+  { model: 'Random Forest（基準對照）', macroF1: '-', icuF1: '0.408', logLoss: '0.238', acc: '0.901' },
+];
+
+function getIcuColor(icuPct: number): string {
+  if (icuPct >= 50) return '#F87171';
+  if (icuPct >= 20) return '#FBBF24';
   return '#34D399';
 }
 
-function parseAdmitMetrics(raw?: string | Record<string, string | number> | null, riskPct = 0) {
+function parseAdmitMetrics(raw?: string | Record<string, string | number> | null, fallbackIcu = 0) {
   let ward = 0;
   let icu = 0;
   let discharge = 0;
 
   if (raw) {
-    const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
-    const wardMatch = text.match(/Ward["']?\s*[:=]\s*["']?([\d.]+)/i);
-    const icuMatch = text.match(/ICU["']?\s*[:=]\s*["']?([\d.]+)/i);
-    const disMatch = text.match(/Discharged(?:\/Other)?["']?\s*[:=]\s*["']?([\d.]+)/i);
-
-    if (wardMatch) ward = parseFloat(wardMatch[1]) || 0;
-    if (icuMatch) icu = parseFloat(icuMatch[1]) || 0;
-    if (disMatch) discharge = parseFloat(disMatch[1]) || 0;
+    try {
+      const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          const num = parseFloat(String(v).replace('%', '').trim());
+          if (Number.isNaN(num)) continue;
+          const kl = k.toLowerCase();
+          if (kl.includes('icu')) icu = num;
+          else if (kl.includes('ward')) ward = num;
+          else if (kl.includes('discharge')) discharge = num;
+        }
+      }
+    } catch {
+      const text = typeof raw === 'string' ? raw : JSON.stringify(raw);
+      const wardMatch = text.match(/Ward["']?\s*[:=]\s*["']?([\d.]+)/i);
+      const icuMatch = text.match(/ICU["']?\s*[:=]\s*["']?([\d.]+)/i);
+      const disMatch = text.match(/Discharged(?:\/Other)?["']?\s*[:=]\s*["']?([\d.]+)/i);
+      if (wardMatch) ward = parseFloat(wardMatch[1]) || 0;
+      if (icuMatch) icu = parseFloat(icuMatch[1]) || 0;
+      if (disMatch) discharge = parseFloat(disMatch[1]) || 0;
+    }
   }
 
   if (ward === 0 && icu === 0 && discharge === 0) {
-    if (riskPct >= 50) {
-      icu = 70;
-      ward = 30;
-    } else if (riskPct >= 15) {
-      ward = 65;
-      discharge = 35;
+    if (fallbackIcu >= 50) {
+      icu = fallbackIcu;
+      ward = 100 - fallbackIcu;
     } else {
-      discharge = 100;
+      ward = 100;
     }
   }
 
@@ -117,7 +166,12 @@ function parseAdmitMetrics(raw?: string | Record<string, string | number> | null
     disposition = '不住院';
   }
 
-  return { wardPct: ward, icuPct: icu, dischargePct: discharge, disposition };
+  return {
+    wardPct: Math.round(ward),
+    icuPct: Math.round(icu),
+    dischargePct: Math.round(discharge),
+    disposition,
+  };
 }
 
 function formatHourBucket(raw?: string | null): string {
@@ -127,30 +181,267 @@ function formatHourBucket(raw?: string | null): string {
   return '未標示';
 }
 
-function buildPatientShapRows(p: PatientRiskItem): ShapRow[] {
-  const rows: ShapRow[] = [
-    { name: '血氧飽和度 (SpO2)', value: Number(((98 - p.vitals.spo2) * 2.4).toFixed(2)) },
-    { name: '呼吸速率 (RR)', value: Number(((p.vitals.rr - 18) * 1.1).toFixed(2)) },
+function getPatientFeatureValue(p: PatientRiskItem, key: string): string {
+  switch (key) {
+    case 'spo2':
+      return `${p.vitals.spo2}%`;
+    case 'triage_degree':
+    case 'degree':
+      return `${p.triage} 級`;
+    case 'age':
+      return `${p.age} 歲`;
+    case 'rr':
+      return `${p.vitals.rr} 次/分`;
+    case 'sbp':
+      return `${p.vitals.sbp} mmHg`;
+    case 'hr':
+      return `${p.vitals.hr} bpm`;
+    case 'dbp':
+      return `${p.vitals.dbp} mmHg`;
+    case 't':
+      return `${p.vitals.t} °C`;
+    case 'sex':
+      return p.gender;
+    default:
+      return '-';
+  }
+}
+
+function buildPatientDecisionTree(p: PatientRiskItem): {
+  nodes: TreeNodeSpec[];
+  edges: TreeEdgeSpec[];
+  activeNodeIds: Set<string>;
+  activeEdgeKeys: Set<string>;
+  summaryText: string;
+  isRuleDischarge: boolean;
+} {
+  const degree = p.triage;
+  const age = p.age;
+  const hr = p.vitals.hr;
+
+  const isRuleDischarge =
+    p.disposition === '不住院' ||
+    (degree >= 4 &&
+      p.vitals.spo2 >= 95 &&
+      p.vitals.t >= 36.0 &&
+      p.vitals.t <= 37.9 &&
+      hr >= 50 &&
+      hr <= 110 &&
+      p.vitals.rr >= 12 &&
+      p.vitals.rr <= 22 &&
+      p.vitals.sbp >= 100 &&
+      p.vitals.sbp <= 160 &&
+      p.icuPct < 2);
+
+  const nodes: TreeNodeSpec[] = [
     {
-      name: '心率 (HR)',
-      value: Number(((Math.abs(p.vitals.hr - 80) - 10) * 0.28).toFixed(2)),
+      id: 'root',
+      title: 'degree ≤ 2.5',
+      subtitle: '檢傷級數分流（規則層優先）',
+      meta: `目前 ${degree} 級`,
+      x: 470,
+      y: 14,
+      tone: isRuleDischarge ? 'ok' : degree <= 2.5 ? 'alert' : 'neutral',
     },
-    { name: '收縮壓 (SBP)', value: Number(((120 - p.vitals.sbp) * 0.16).toFixed(2)) },
-    { name: `檢傷級數 (${p.triage}級)`, value: Number(((3 - p.triage) * 4.5).toFixed(2)) },
     {
-      name: '體溫 (T)',
-      value: Number(((Math.abs(p.vitals.t - 36.8) - 0.5) * 2.5).toFixed(2)),
+      id: 'leaf_discharge',
+      title: '不住院',
+      subtitle: '規則層攔截・不進決策樹',
+      meta: `低風險 ${p.dischargePct}%`,
+      x: 110,
+      y: 112,
+      tone: 'ok',
+      isLeaf: true,
     },
-    { name: `年齡 (${p.age}歲)`, value: Number(((p.age - 45) * 0.12).toFixed(2)) },
+    {
+      id: 'n_age_low',
+      title: 'age ≤ 55.5',
+      subtitle: '高優先檢傷年齡切分',
+      meta: `目前 ${age} 歲`,
+      x: 315,
+      y: 112,
+      tone: 'neutral',
+    },
+    {
+      id: 'n_age_high',
+      title: 'age ≤ 74.5',
+      subtitle: '一般檢傷年齡切分',
+      meta: `目前 ${age} 歲`,
+      x: 725,
+      y: 112,
+      tone: 'neutral',
+    },
+    {
+      id: 'leaf_ward_1',
+      title: 'Ward',
+      subtitle: 'degree ≤ 2.5 & age ≤ 55.5',
+      x: 155,
+      y: 224,
+      tone: 'ok',
+      isLeaf: true,
+    },
+    {
+      id: 'n_hr_low',
+      title: 'hr ≤ 84.5',
+      subtitle: '心跳切分',
+      meta: `目前 ${hr} bpm`,
+      x: 395,
+      y: 214,
+      tone: 'alert',
+    },
+    {
+      id: 'n_hr_high',
+      title: 'hr ≤ 68.5',
+      subtitle: '心跳切分',
+      meta: `目前 ${hr} bpm`,
+      x: 725,
+      y: 214,
+      tone: 'neutral',
+    },
+    {
+      id: 'leaf_icu',
+      title: 'ICU',
+      subtitle: '決策樹唯一 ICU 葉子',
+      x: 300,
+      y: 312,
+      tone: 'alert',
+      isLeaf: true,
+    },
+    {
+      id: 'leaf_ward_2',
+      title: 'Ward',
+      subtitle: 'hr > 84.5',
+      x: 505,
+      y: 312,
+      tone: 'ok',
+      isLeaf: true,
+    },
+    {
+      id: 'leaf_ward_3',
+      title: 'Ward',
+      subtitle: 'degree > 2.5 葉子',
+      x: 725,
+      y: 312,
+      tone: 'ok',
+      isLeaf: true,
+    },
   ];
 
-  const sum = rows.reduce((acc, r) => acc + r.value, 0);
-  const diff = Number((p.riskPct - sum).toFixed(2));
-  if (Math.abs(diff) >= 0.05) {
-    rows.push({ name: '模型基準偏移', value: diff });
+  const edges: TreeEdgeSpec[] = [
+    { from: 'root', to: 'leaf_discharge', label: '規則攔截' },
+    { from: 'root', to: 'n_age_low', label: '≤ 2.5' },
+    { from: 'root', to: 'n_age_high', label: '> 2.5' },
+    { from: 'n_age_low', to: 'leaf_ward_1', label: '≤ 55.5' },
+    { from: 'n_age_low', to: 'n_hr_low', label: '> 55.5' },
+    { from: 'n_age_high', to: 'n_hr_high', label: '≤ / > 74.5' },
+    { from: 'n_hr_low', to: 'leaf_icu', label: '≤ 84.5' },
+    { from: 'n_hr_low', to: 'leaf_ward_2', label: '> 84.5' },
+    { from: 'n_hr_high', to: 'leaf_ward_3', label: '葉子' },
+  ];
+
+  const activeNodeIds = new Set<string>(['root']);
+  const activeEdgeKeys = new Set<string>();
+
+  if (isRuleDischarge) {
+    activeNodeIds.add('leaf_discharge');
+    activeEdgeKeys.add('root->leaf_discharge');
+    return {
+      nodes,
+      edges,
+      activeNodeIds,
+      activeEdgeKeys,
+      summaryText: `【符合不住院規則層】已由規則層攔截為不住院，不進入模型層決策樹（degree=${degree} · age=${age} · hr=${hr} · XGBoost 預後：${p.disposition}，ICU ${p.icuPct}%）`,
+      isRuleDischarge,
+    };
   }
 
-  return rows.sort((a, b) => Math.abs(b.value) - Math.abs(a.value)).slice(0, 6);
+  let treePred: 'ICU' | 'Ward' = 'Ward';
+  if (degree <= 2.5) {
+    activeNodeIds.add('n_age_low');
+    activeEdgeKeys.add('root->n_age_low');
+    if (age <= 55.5) {
+      activeNodeIds.add('leaf_ward_1');
+      activeEdgeKeys.add('n_age_low->leaf_ward_1');
+      treePred = 'Ward';
+    } else {
+      activeNodeIds.add('n_hr_low');
+      activeEdgeKeys.add('n_age_low->n_hr_low');
+      if (hr <= 84.5) {
+        activeNodeIds.add('leaf_icu');
+        activeEdgeKeys.add('n_hr_low->leaf_icu');
+        treePred = 'ICU';
+      } else {
+        activeNodeIds.add('leaf_ward_2');
+        activeEdgeKeys.add('n_hr_low->leaf_ward_2');
+        treePred = 'Ward';
+      }
+    }
+  } else {
+    activeNodeIds.add('n_age_high');
+    activeEdgeKeys.add('root->n_age_high');
+    activeNodeIds.add('n_hr_high');
+    activeEdgeKeys.add('n_age_high->n_hr_high');
+    activeNodeIds.add('leaf_ward_3');
+    activeEdgeKeys.add('n_hr_high->leaf_ward_3');
+    treePred = 'Ward';
+  }
+
+  const summaryText = `【模型層決策樹】degree=${degree} · age=${age} · hr=${hr} → 決策樹輸出：${treePred}（XGBoost 預後：${p.disposition}，ICU ${p.icuPct}%）`;
+
+  return {
+    nodes,
+    edges,
+    activeNodeIds,
+    activeEdgeKeys,
+    summaryText,
+    isRuleDischarge,
+  };
+}
+
+function getToneColors(tone: TreeNodeSpec['tone'], isActive: boolean) {
+  if (!isActive) {
+    return {
+      border: '#1E293B',
+      bg: '#090E1A',
+      accent: '#475569',
+      text: '#64748B',
+      glow: 'none',
+    };
+  }
+  if (tone === 'alert') {
+    return {
+      border: '#F87171',
+      bg: 'rgba(248, 113, 113, 0.12)',
+      accent: '#F87171',
+      text: '#FCA5A5',
+      glow: '0 0 0 1px rgba(248, 113, 113, 0.35)',
+    };
+  }
+  if (tone === 'warn') {
+    return {
+      border: '#FBBF24',
+      bg: 'rgba(251, 191, 36, 0.12)',
+      accent: '#FBBF24',
+      text: '#FDE68A',
+      glow: '0 0 0 1px rgba(251, 191, 36, 0.35)',
+    };
+  }
+  if (tone === 'ok') {
+    return {
+      border: '#34D399',
+      bg: 'rgba(52, 211, 153, 0.12)',
+      accent: '#34D399',
+      text: '#6EE7B7',
+      glow: '0 0 0 1px rgba(52, 211, 153, 0.35)',
+    };
+  }
+  return {
+    border: '#38BDF8',
+    bg: 'rgba(56, 189, 248, 0.12)',
+    accent: '#38BDF8',
+    text: '#E0F2FE',
+    glow: '0 0 0 1px rgba(56, 189, 248, 0.35)',
+  };
 }
 
 export default function AiAdminPanel() {
@@ -179,6 +470,11 @@ export default function AiAdminPanel() {
     if (patientsData.length === 0) return null;
     return patientsData.find((p) => p.id === selectedPatientId) || patientsData[0];
   }, [patientsData, selectedPatientId]);
+
+  const patientTree = useMemo(() => {
+    if (!currentPatient) return null;
+    return buildPatientDecisionTree(currentPatient);
+  }, [currentPatient]);
 
   useEffect(() => {
     let active = true;
@@ -220,8 +516,7 @@ export default function AiAdminPanel() {
           const patientId = Number(visit.patient_id ?? visitId);
           const patient = patientMap.get(patientId) || {};
           const vital = vitalMap.get(visitId) || {};
-          const riskPct = Number(pr.serious_risk_pct ?? 0);
-          const parsedAdmit = parseAdmitMetrics(pr.admit_distribution, riskPct);
+          const parsedAdmit = parseAdmitMetrics(pr.admit_distribution, Number(pr.serious_risk_pct ?? 0));
 
           const vObj = {
             t: Number(vital.t ?? 36.5),
@@ -239,10 +534,10 @@ export default function AiAdminPanel() {
             name: patient.patient_name || `病患 ${patientId}`,
             gender: patient.gender || '-',
             age: Number(patient.age ?? 0),
-            mrn: `00${(8877665 + idx).toString().padStart(7, '0')}`,
+            mrn: patient.mrn || `00${(8877665 + idx).toString().padStart(7, '0')}`,
             triage: Number(visit.triage_degree ?? 3),
             arrivalHour: formatHourBucket(visit.arrival_time),
-            riskPct: Number.isFinite(riskPct) ? riskPct : 0,
+            riskPct: parsedAdmit.icuPct,
             wardPct: parsedAdmit.wardPct,
             icuPct: parsedAdmit.icuPct,
             dischargePct: parsedAdmit.dischargePct,
@@ -287,11 +582,11 @@ export default function AiAdminPanel() {
     if (total === 0) {
       return {
         total: 0,
-        avgRisk: '0.0%',
-        highRiskCount: 0,
-        avgAdmitRate: '0%',
+        avgIcu: '0.0%',
+        icuCount: 0,
+        wardCount: 0,
         triageCounts: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } as Record<number, number>,
-        riskBuckets: { low: 0, mid: 0, high: 0 },
+        icuBuckets: { low: 0, mid: 0, high: 0 },
         dispositions: { discharge: 0, ward: 0, icu: 0 },
         ageBuckets: { young: 0, middle: 0, senior: 0, elder: 0 },
         genders: { female: 0, male: 0 },
@@ -299,28 +594,20 @@ export default function AiAdminPanel() {
       };
     }
 
-    let sumRisk = 0;
-    let highRiskCount = 0;
-    let sumAdmitPct = 0;
-
+    let sumIcu = 0;
     const triageCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-    const riskBuckets = { low: 0, mid: 0, high: 0 };
+    const icuBuckets = { low: 0, mid: 0, high: 0 };
     const dispositions = { discharge: 0, ward: 0, icu: 0 };
     const ageBuckets = { young: 0, middle: 0, senior: 0, elder: 0 };
     const genders = { female: 0, male: 0 };
     const hourMap = new Map<string, number>();
 
     patientsData.forEach((p) => {
-      sumRisk += p.riskPct;
-      if (p.riskPct >= 15) {
-        highRiskCount += 1;
-        riskBuckets.high += 1;
-      } else if (p.riskPct >= 5) {
-        riskBuckets.mid += 1;
-      } else {
-        riskBuckets.low += 1;
-      }
-      sumAdmitPct += Math.min(100, p.wardPct + p.icuPct);
+      sumIcu += p.icuPct;
+
+      if (p.icuPct >= 50) icuBuckets.high += 1;
+      else if (p.icuPct >= 20) icuBuckets.mid += 1;
+      else icuBuckets.low += 1;
 
       if (p.triage >= 1 && p.triage <= 5) triageCounts[p.triage] += 1;
 
@@ -345,11 +632,11 @@ export default function AiAdminPanel() {
 
     return {
       total,
-      avgRisk: `${(sumRisk / total).toFixed(1)}%`,
-      highRiskCount,
-      avgAdmitRate: `${Math.round(sumAdmitPct / total)}%`,
+      avgIcu: `${(sumIcu / total).toFixed(1)}%`,
+      icuCount: dispositions.icu,
+      wardCount: dispositions.ward,
       triageCounts,
-      riskBuckets,
+      icuBuckets,
       dispositions,
       ageBuckets,
       genders,
@@ -357,18 +644,8 @@ export default function AiAdminPanel() {
     };
   }, [patientsData]);
 
-  const patientShapRows = useMemo(() => {
-    if (!currentPatient) return [];
-    return buildPatientShapRows(currentPatient);
-  }, [currentPatient]);
-
-  const maxShapAbs = useMemo(() => {
-    const maxVal = patientShapRows.reduce((m, r) => Math.max(m, Math.abs(r.value)), 0);
-    return Math.max(maxVal, 5);
-  }, [patientShapRows]);
-
-  const { simulatedRisk, deltaValue } = useMemo(() => {
-    if (!currentPatient) return { simulatedRisk: 0, deltaValue: 0 };
+  const { simulatedIcu, deltaValue } = useMemo(() => {
+    if (!currentPatient) return { simulatedIcu: 0, deltaValue: 0 };
     const base = currentPatient.vitals;
     let delta = 0;
 
@@ -380,13 +657,19 @@ export default function AiAdminPanel() {
       delta += (base.sbp - simVitals.sbp) * 0.45;
     }
 
-    const roundedDelta = Number(delta.toFixed(2));
-    const finalRisk = Math.max(
+    const roundedDelta = Number(delta.toFixed(1));
+    const finalIcu = Math.max(
       0,
-      Math.min(100, Number((currentPatient.riskPct + roundedDelta).toFixed(2)))
+      Math.min(100, Number((currentPatient.icuPct + roundedDelta).toFixed(1)))
     );
-    return { simulatedRisk: finalRisk, deltaValue: roundedDelta };
+    return { simulatedIcu: finalIcu, deltaValue: roundedDelta };
   }, [currentPatient, simVitals]);
+
+  const simulatedDisposition = useMemo(() => {
+    if (simulatedIcu >= 50) return 'ICU 加護病房';
+    if (simulatedIcu >= 20) return '一般病房（需密切觀察 ICU 轉入）';
+    return currentPatient?.disposition || '一般病房';
+  }, [simulatedIcu, currentPatient]);
 
   const handleResetSimulator = () => {
     if (isAdmin) return;
@@ -403,8 +686,9 @@ export default function AiAdminPanel() {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       time: nowTime,
       patientLabel: `#${currentPatient.visitId} ${currentPatient.name}`,
-      baseRisk: currentPatient.riskPct,
-      simRisk: simulatedRisk,
+      baseDisposition: currentPatient.disposition,
+      baseIcu: currentPatient.icuPct,
+      simIcu: simulatedIcu,
       delta: deltaValue,
     };
     setSimHistory((prev) => [entry, ...prev]);
@@ -412,6 +696,12 @@ export default function AiAdminPanel() {
 
   const pctLabel = (count: number) =>
     dashboardStats.total > 0 ? Math.round((count / dashboardStats.total) * 100) : 0;
+
+  const nodeMap = useMemo(() => {
+    const map = new Map<string, TreeNodeSpec>();
+    patientTree?.nodes.forEach((n) => map.set(n.id, n));
+    return map;
+  }, [patientTree]);
 
   return (
     <div
@@ -480,33 +770,29 @@ export default function AiAdminPanel() {
               }}
             >
               <BarChart3 size={16} />
-              <div>
-                <div>監控總覽</div>
-              </div>
+              <div>監控總覽</div>
             </button>
 
             <button
               type="button"
-              onClick={() => setActiveTab('shap')}
+              onClick={() => setActiveTab('model')}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 gap: '10px',
                 padding: '11px 12px',
                 borderRadius: '8px',
-                border: `1px solid ${activeTab === 'shap' ? 'rgba(139, 92, 246, 0.4)' : 'transparent'}`,
-                backgroundColor: activeTab === 'shap' ? 'rgba(139, 92, 246, 0.2)' : 'transparent',
-                color: activeTab === 'shap' ? '#C4B5FD' : '#94A3B8',
+                border: `1px solid ${activeTab === 'model' ? 'rgba(139, 92, 246, 0.4)' : 'transparent'}`,
+                backgroundColor: activeTab === 'model' ? 'rgba(139, 92, 246, 0.2)' : 'transparent',
+                color: activeTab === 'model' ? '#C4B5FD' : '#94A3B8',
                 fontSize: '13px',
-                fontWeight: activeTab === 'shap' ? 700 : 500,
+                fontWeight: activeTab === 'model' ? 700 : 500,
                 cursor: 'pointer',
                 textAlign: 'left',
               }}
             >
               <Bot size={16} />
-              <div>
-                <div>病患風險與 SHAP</div>
-              </div>
+              <div>模型摘要</div>
             </button>
 
             <button
@@ -528,9 +814,7 @@ export default function AiAdminPanel() {
               }}
             >
               <Sliders size={16} />
-              <div>
-                <div>Delta 數值模擬</div>
-              </div>
+              <div>Delta 數值模擬</div>
             </button>
           </div>
         </div>
@@ -549,7 +833,7 @@ export default function AiAdminPanel() {
               <span>推論引擎</span>
               <span style={{ color: '#34D399', fontWeight: 700 }}>● 正常</span>
             </div>
-            <div style={{ color: '#F8FAFC', fontWeight: 700 }}>ED-XAI v2.4 (AUROC 0.947)</div>
+            <div style={{ color: '#F8FAFC', fontWeight: 700 }}>XGBoost (F1 0.719)</div>
           </div>
 
           <button
@@ -579,7 +863,7 @@ export default function AiAdminPanel() {
       <main style={{ padding: '22px 26px', overflowY: 'auto' }}>
         {loading ? (
           <div style={{ padding: '48px', textAlign: 'center', color: '#94A3B8' }}>
-            正在載入 Supabase 預測與病患統計...
+            正在載入 Supabase 預後與病患統計...
           </div>
         ) : errorMsg ? (
           <div
@@ -597,11 +881,9 @@ export default function AiAdminPanel() {
         ) : activeTab === 'dashboard' ? (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px' }}>
-              <div>
-                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
-                  候診預測總覽儀表板
-                </h2>
-              </div>
+              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
+                候診預後總覽儀表板
+              </h2>
               <span
                 style={{
                   backgroundColor: 'rgba(16, 185, 129, 0.14)',
@@ -633,27 +915,27 @@ export default function AiAdminPanel() {
                   color: '#F8FAFC',
                 },
                 {
-                  title: '平均惡化風險',
-                  value: dashboardStats.avgRisk,
-                  sub: '3小時重症惡化平均機率',
-                  color: '#38BDF8',
-                },
-                {
-                  title: '高風險個案數',
-                  value: `${dashboardStats.highRiskCount} 人`,
-                  sub: '風險 15% 以上需優先關注',
+                  title: '預測 ICU 人數',
+                  value: `${dashboardStats.icuCount} 人`,
+                  sub: `佔比 ${pctLabel(dashboardStats.icuCount)}% 需優先關注`,
                   color: '#F87171',
                 },
                 {
-                  title: '平均住院預測率',
-                  value: dashboardStats.avgAdmitRate,
-                  sub: 'Ward + ICU 預測佔比',
+                  title: '預測一般病房',
+                  value: `${dashboardStats.wardCount} 人`,
+                  sub: `佔比 ${pctLabel(dashboardStats.wardCount)}% 住院評估`,
                   color: '#FBBF24',
                 },
                 {
+                  title: '平均 ICU 機率',
+                  value: dashboardStats.avgIcu,
+                  sub: 'admit_distribution 均值',
+                  color: '#38BDF8',
+                },
+                {
                   title: '線上模型版本',
-                  value: 'v2.4',
-                  sub: 'AUROC 0.947 · 運作正常',
+                  value: 'XGBoost',
+                  sub: '5-Fold Macro-F1 0.719',
                   color: '#34D399',
                 },
               ].map((kpi) => (
@@ -704,16 +986,16 @@ export default function AiAdminPanel() {
 
               <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '10px', padding: '16px' }}>
                 <div style={{ fontSize: '13px', fontWeight: 700, color: '#F8FAFC', marginBottom: '4px' }}>
-                  重症風險分布
+                  ICU 機率分布
                 </div>
                 <div style={{ fontSize: '11px', color: '#64748B', marginBottom: '12px' }}>
-                  依 3 小時惡化風險分段（&lt;5% 低 / 5-15% 中 / ≥15% 高）
+                  依 XGBoost 輸出 ICU 機率分段（&lt;20% 低 / 20-50% 中 / ≥50% 高）
                 </div>
                 <div style={{ display: 'flex', alignItems: 'flex-end', gap: '20px', height: '115px', padding: '10px 14px 0' }}>
                   {[
-                    { label: '低於5%', count: dashboardStats.riskBuckets.low, color: '#34D399' },
-                    { label: '5%-15%', count: dashboardStats.riskBuckets.mid, color: '#FBBF24' },
-                    { label: '15%以上', count: dashboardStats.riskBuckets.high, color: '#F87171' },
+                    { label: '低於20%', count: dashboardStats.icuBuckets.low, color: '#34D399' },
+                    { label: '20%-50%', count: dashboardStats.icuBuckets.mid, color: '#FBBF24' },
+                    { label: '50%以上', count: dashboardStats.icuBuckets.high, color: '#F87171' },
                   ].map((b) => {
                     const hPct =
                       dashboardStats.total > 0
@@ -751,7 +1033,7 @@ export default function AiAdminPanel() {
 
               <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '10px', padding: '16px' }}>
                 <div style={{ fontSize: '13px', fontWeight: 700, color: '#F8FAFC', marginBottom: '12px' }}>
-                  住院預測結果分布
+                  預後評估分布
                 </div>
                 <div style={{ fontSize: '12px', display: 'flex', flexDirection: 'column', gap: '10px', color: '#CBD5E1' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -861,14 +1143,12 @@ export default function AiAdminPanel() {
               </div>
             </div>
           </div>
-        ) : activeTab === 'shap' && currentPatient ? (
+        ) : activeTab === 'model' && currentPatient && patientTree ? (
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
-              <div>
-                <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
-                  臨床風險預測與 SHAP 特徵分析
-                </h2>
-              </div>
+              <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
+                預後模型與特徵重要度
+              </h2>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span style={{ fontSize: '12px', color: '#94A3B8' }}>選擇病患：</span>
@@ -888,7 +1168,7 @@ export default function AiAdminPanel() {
                 >
                   {patientsData.map((p) => (
                     <option key={p.id} value={p.id}>
-                      #{p.visitId} {p.name}（檢傷 {p.triage} 級 · 風險 {p.riskPct}%）
+                      #{p.visitId} {p.name}（{p.disposition} · ICU {p.icuPct}%）
                     </option>
                   ))}
                 </select>
@@ -899,7 +1179,7 @@ export default function AiAdminPanel() {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>
                   <Activity size={16} color="#38BDF8" />
-                  <span>臨床風險預測監控器（病患原始資料）</span>
+                  <span>預後預測監控器（病患原始資料）</span>
                 </div>
                 <span style={{ fontSize: '11px', color: '#94A3B8', fontFamily: 'monospace' }}>
                   {currentPatient.name} · {currentPatient.gender}, {currentPatient.age}Y · 檢傷 {currentPatient.triage} 級
@@ -908,131 +1188,259 @@ export default function AiAdminPanel() {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div style={{ backgroundColor: '#090E1A', border: '1px solid #1E293B', borderRadius: '10px', padding: '16px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>3 小時嚴重事件風險分數</div>
+                  <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>預測住院去向</div>
                   <div
                     style={{
-                      fontSize: '28px',
+                      fontSize: '26px',
                       fontWeight: 900,
-                      color: getDarkRiskColor(currentPatient.riskPct),
+                      color: getIcuColor(currentPatient.icuPct),
                     }}
                   >
-                    {currentPatient.riskPct}%
+                    {currentPatient.disposition}
                   </div>
                 </div>
 
                 <div style={{ backgroundColor: '#090E1A', border: '1px solid #1E293B', borderRadius: '10px', padding: '16px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>病人去向預測</div>
+                  <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>去向機率分布</div>
                   <div style={{ fontSize: '20px', fontWeight: 800, color: '#A78BFA', marginTop: '4px' }}>
-                    {currentPatient.disposition}
+                    ICU {currentPatient.icuPct}% · 病房 {currentPatient.wardPct}%
                   </div>
                   <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '6px' }}>
-                    ICU {currentPatient.icuPct}% · 一般病房 {currentPatient.wardPct}% · 未住院 {currentPatient.dischargePct}%
+                    未住院 {currentPatient.dischargePct}%
                   </div>
                 </div>
               </div>
             </div>
 
-            <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+            {/* 模型層可解釋決策樹（Colab Surrogate Tree, depth=3） */}
+            <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px', marginBottom: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '10px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>
-                  <Bot size={16} color="#A78BFA" />
-                  <span>SHAP 特徵貢獻分析（雙向中線圖）</span>
+                  <Trees size={16} color="#34D399" />
+                  <span>模型層可解釋決策樹（{currentPatient.name}）</span>
                 </div>
-                <div style={{ display: 'flex', gap: '14px', fontSize: '11px', alignItems: 'center' }}>
-                  <span style={{ color: '#38BDF8' }}>← 降低風險（負向）</span>
-                  <span style={{ color: '#94A3B8' }}>| 中線 0</span>
-                  <span style={{ color: '#F43F5E' }}>推升風險（正向） →</span>
+                <span style={{ fontSize: '11px', color: '#94A3B8' }}>
+                  （depth=3, w=3 · 一致率 97.4%）
+                </span>
+              </div>
+
+              <div style={{ fontSize: '12px', color: '#CBD5E1', marginBottom: '12px' }}>
+                {patientTree.summaryText}
+              </div>
+
+              <div
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  minHeight: '405px',
+                  backgroundColor: '#070C17',
+                  border: '1px solid #1E293B',
+                  borderRadius: '10px',
+                  overflowX: 'auto',
+                }}
+              >
+                <div style={{ position: 'relative', width: '940px', height: '405px', margin: '0 auto' }}>
+                  <svg
+                    width="940"
+                    height="405"
+                    viewBox="0 0 940 405"
+                    style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+                  >
+                    {patientTree.edges.map((edge) => {
+                      const fromNode = nodeMap.get(edge.from);
+                      const toNode = nodeMap.get(edge.to);
+                      if (!fromNode || !toNode) return null;
+                      const x1 = fromNode.x;
+                      const y1 = fromNode.y + 68;
+                      const x2 = toNode.x;
+                      const y2 = toNode.y;
+                      const midY = (y1 + y2) / 2;
+                      const isActive = patientTree.activeEdgeKeys.has(`${edge.from}->${edge.to}`);
+                      const strokeColor = isActive ? '#34D399' : '#243044';
+                      return (
+                        <g key={`${edge.from}->${edge.to}`}>
+                          <path
+                            d={`M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={isActive ? 2.8 : 1.5}
+                          />
+                          {edge.label && (
+                            <text
+                              x={(x1 + x2) / 2}
+                              y={midY - 4}
+                              textAnchor="middle"
+                              fill={isActive ? '#6EE7B7' : '#64748B'}
+                              fontSize="11"
+                              fontWeight="700"
+                            >
+                              {edge.label}
+                            </text>
+                          )}
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {patientTree.nodes.map((node) => {
+                    const isActive = patientTree.activeNodeIds.has(node.id);
+                    const tone = getToneColors(node.tone, isActive);
+                    return (
+                      <div
+                        key={node.id}
+                        style={{
+                          position: 'absolute',
+                          left: `${node.x - 95}px`,
+                          top: `${node.y}px`,
+                          width: '190px',
+                          height: '68px',
+                          borderRadius: '10px',
+                          border: `1.5px solid ${tone.border}`,
+                          backgroundColor: tone.bg,
+                          boxShadow: tone.glow,
+                          padding: '8px 12px',
+                          boxSizing: 'border-box',
+                          opacity: isActive ? 1 : 0.65,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
+                          <span style={{ fontSize: '12px', fontWeight: 800, color: '#F8FAFC' }}>
+                            {node.title}
+                          </span>
+                          {node.isLeaf && isActive && (
+                            <span style={{ fontSize: '10px', color: tone.accent, fontWeight: 800 }}>
+                              命中
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '10px', color: '#94A3B8', marginBottom: '2px' }}>
+                          {node.subtitle}
+                        </div>
+                        {node.meta && (
+                          <div style={{ fontSize: '11px', color: tone.text, fontWeight: 700, fontFamily: 'monospace' }}>
+                            {node.meta}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                {patientShapRows.map((row) => {
-                  const isPos = row.value >= 0;
-                  const ratioPct = Math.min((Math.abs(row.value) / maxShapAbs) * 46, 46);
-                  const barWidthPct = row.value === 0 ? 0 : Math.max(ratioPct, 3);
+              <div style={{ marginTop: '10px', fontSize: '11px', lineHeight: 1.6, color: '#94A3B8' }}>
+                說明：先以不住院規則篩除低風險（Colab 基準 1,000 人中 84 人符合），其餘 916 人（Ward 880 / ICU 36）由決策樹逼近模型層輸出；
+                ICU 精確率 73.1%、召回率 52.8%、模型層一致率 97.4%、整體一致率 97.6%。
+              </div>
+            </div>
 
-                  return (
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: '16px' }}>
+              <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '8px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>
+                    <Bot size={16} color="#A78BFA" />
+                    <span>決策樹特徵重要度與病患數值</span>
+                  </div>
+                  <span style={{ fontSize: '11px', color: '#94A3B8' }}>
+                    degree 0.527 · hr 0.251 · age 0.222
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {XGB_FEATURE_IMPORTANCE.map((item, idx) => (
                     <div
-                      key={row.name}
+                      key={item.key}
                       style={{
                         display: 'grid',
-                        gridTemplateColumns: '145px minmax(0, 1fr) 68px',
+                        gridTemplateColumns: '26px 150px minmax(0, 1fr) 88px',
                         alignItems: 'center',
-                        gap: '12px',
+                        gap: '10px',
+                        fontSize: '12px',
                       }}
                     >
-                      <span style={{ color: '#CBD5E1', fontSize: '12px', fontWeight: 600 }}>
-                        {row.name}
+                      <span style={{ color: '#64748B', fontFamily: 'monospace', fontWeight: 700 }}>
+                        #{idx + 1}
                       </span>
-
+                      <div>
+                        <div style={{ color: '#E2E8F0', fontWeight: 700 }}>{item.label}</div>
+                        <div style={{ fontSize: '10px', color: '#64748B' }}>{item.note}</div>
+                      </div>
                       <div
                         style={{
-                          position: 'relative',
-                          height: '22px',
+                          height: '12px',
                           backgroundColor: '#090E1A',
                           border: '1px solid #1E293B',
-                          borderRadius: '6px',
+                          borderRadius: '999px',
                           overflow: 'hidden',
                         }}
                       >
                         <div
                           style={{
-                            position: 'absolute',
-                            left: '50%',
-                            top: 0,
-                            bottom: 0,
-                            width: '1.5px',
-                            backgroundColor: '#475569',
-                            transform: 'translateX(-50%)',
-                            zIndex: 2,
+                            width: `${item.weight}%`,
+                            height: '100%',
+                            backgroundColor: idx < 3 ? '#8B5CF6' : '#38BDF8',
+                            borderRadius: '999px',
                           }}
                         />
-
-                        {isPos ? (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              left: '50%',
-                              top: '3px',
-                              bottom: '3px',
-                              width: `${barWidthPct}%`,
-                              backgroundColor: '#F43F5E',
-                              borderRadius: '0 4px 4px 0',
-                              transition: 'width 0.25s ease',
-                              zIndex: 1,
-                            }}
-                          />
-                        ) : (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              right: '50%',
-                              top: '3px',
-                              bottom: '3px',
-                              width: `${barWidthPct}%`,
-                              backgroundColor: '#0EA5E9',
-                              borderRadius: '4px 0 0 4px',
-                              transition: 'width 0.25s ease',
-                              zIndex: 1,
-                            }}
-                          />
-                        )}
                       </div>
-
-                      <span
-                        style={{
-                          textAlign: 'right',
-                          fontFamily: 'monospace',
-                          fontWeight: 800,
-                          color: isPos ? '#FB7185' : '#38BDF8',
-                          fontSize: '12px',
-                        }}
-                      >
-                        {isPos ? `+${row.value.toFixed(2)}` : row.value.toFixed(2)}
+                      <span style={{ textAlign: 'right', color: '#C4B5FD', fontFamily: 'monospace', fontWeight: 700 }}>
+                        {getPatientFeatureValue(currentPatient, item.key)}
                       </span>
                     </div>
-                  );
-                })}
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '12px' }}>
+                    <Trees size={16} color="#34D399" />
+                    <span>模型摘要與決策樹指標</span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px', color: '#CBD5E1' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#94A3B8' }}>決策樹設定</span>
+                      <strong>depth=3, ICU 權重=3</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#94A3B8' }}>模型層一致率</span>
+                      <strong style={{ color: '#34D399' }}>97.4%（整體 97.6%）</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#94A3B8' }}>ICU 精確率 / 召回率</span>
+                      <strong>73.1% / 52.8%</strong>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#94A3B8' }}>XGBoost 5-Fold Macro-F1</span>
+                      <strong>0.719</strong>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#F8FAFC', marginBottom: '10px' }}>
+                    5-Fold 模型比較簡表
+                  </div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #1E293B', color: '#94A3B8', textAlign: 'left' }}>
+                        <th style={{ padding: '6px 4px' }}>模型</th>
+                        <th style={{ padding: '6px 4px' }}>Macro-F1</th>
+                        <th style={{ padding: '6px 4px' }}>ICU F1</th>
+                        <th style={{ padding: '6px 4px' }}>LogLoss</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {MODEL_BENCHMARKS.map((row) => (
+                        <tr key={row.model} style={{ borderBottom: '1px solid #111827' }}>
+                          <td style={{ padding: '7px 4px', color: '#E2E8F0', fontWeight: 600 }}>{row.model}</td>
+                          <td style={{ padding: '7px 4px', fontFamily: 'monospace', color: '#CBD5E1' }}>{row.macroF1}</td>
+                          <td style={{ padding: '7px 4px', fontFamily: 'monospace', color: '#CBD5E1' }}>{row.icuF1}</td>
+                          <td style={{ padding: '7px 4px', fontFamily: 'monospace', color: '#CBD5E1' }}>{row.logLoss}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
@@ -1041,8 +1449,11 @@ export default function AiAdminPanel() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
-                  生理數值調整與模擬結果對照
+                  生理數值調整與預後模擬對照
                 </h2>
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '4px' }}>
+                  前端敏感度估算（非即時重跑 XGBoost 模型）
+                </div>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1063,7 +1474,7 @@ export default function AiAdminPanel() {
                 >
                   {patientsData.map((p) => (
                     <option key={p.id} value={p.id}>
-                      #{p.visitId} {p.name} 原始風險 {p.riskPct}%
+                      #{p.visitId} {p.name} · {p.disposition}（ICU {p.icuPct}%）
                     </option>
                   ))}
                 </select>
@@ -1173,10 +1584,15 @@ export default function AiAdminPanel() {
                         <td style={{ padding: '8px', color: '#A78BFA', fontFamily: 'monospace', fontWeight: 700 }}>{r.sim}</td>
                       </tr>
                     ))}
+                    <tr style={{ borderBottom: '1px solid #111827' }}>
+                      <td style={{ padding: '8px', color: '#CBD5E1', fontWeight: 700 }}>ICU 機率</td>
+                      <td style={{ padding: '8px', color: '#94A3B8', fontFamily: 'monospace' }}>{currentPatient.icuPct}%</td>
+                      <td style={{ padding: '8px', color: '#38BDF8', fontFamily: 'monospace', fontWeight: 800 }}>{simulatedIcu}%</td>
+                    </tr>
                     <tr>
-                      <td style={{ padding: '8px', color: '#CBD5E1', fontWeight: 700 }}>重症風險</td>
-                      <td style={{ padding: '8px', color: '#94A3B8', fontFamily: 'monospace' }}>{currentPatient.riskPct}%</td>
-                      <td style={{ padding: '8px', color: '#38BDF8', fontFamily: 'monospace', fontWeight: 800 }}>{simulatedRisk}%</td>
+                      <td style={{ padding: '8px', color: '#CBD5E1', fontWeight: 700 }}>預後評估</td>
+                      <td style={{ padding: '8px', color: '#94A3B8' }}>{currentPatient.disposition}</td>
+                      <td style={{ padding: '8px', color: getIcuColor(simulatedIcu), fontWeight: 700 }}>{simulatedDisposition}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1193,7 +1609,7 @@ export default function AiAdminPanel() {
                     marginBottom: '14px',
                   }}
                 >
-                  <span style={{ fontSize: '12px', color: '#94A3B8', fontWeight: 700 }}>Delta Risk</span>
+                  <span style={{ fontSize: '12px', color: '#94A3B8', fontWeight: 700 }}>Delta ICU 機率</span>
                   <span
                     style={{
                       fontSize: '16px',
@@ -1277,7 +1693,7 @@ export default function AiAdminPanel() {
                           <span>{h.time}</span>
                         </div>
                         <div style={{ marginTop: '4px', fontWeight: 700, color: '#F8FAFC' }}>
-                          {h.baseRisk}% → {h.simRisk}%（{h.delta >= 0 ? `+${h.delta}` : h.delta} 個百分點）
+                          ICU {h.baseIcu}% → {h.simIcu}%（{h.delta >= 0 ? `+${h.delta}` : h.delta} 個百分點）
                         </div>
                       </div>
                     ))}

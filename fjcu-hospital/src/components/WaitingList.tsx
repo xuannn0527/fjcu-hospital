@@ -17,6 +17,13 @@ export interface RiskLightInfo {
   color: string;
 }
 
+export interface AdmitMetrics {
+  label: AdmitDispositionLabel;
+  icuPct: number;
+  wardPct: number;
+  dischargePct: number;
+}
+
 interface PredictionPatient {
   prediction_id: number;
   visit_id: number;
@@ -49,32 +56,26 @@ const triageColors: Record<number, string> = {
   5: '#3B82F6',
 };
 
+const admitBadgeStyles: Record<
+  AdmitDispositionLabel,
+  { color: string; bg: string; border: string; priority: number }
+> = {
+  'ICU病房': { color: '#DC2626', bg: '#FEF2F2', border: '#FCA5A5', priority: 3 },
+  '一般病房': { color: '#D97706', bg: '#FFFBEB', border: '#FCD34D', priority: 2 },
+  '不住院': { color: '#059669', bg: '#ECFDF5', border: '#6EE7B7', priority: 1 },
+};
+
 /**
- * 3hr 惡化風險三段式燈號：
- * - 綠燈（< 5%）：低風險
- * - 黃燈（5% ~ 15%）：中風險
- * - 紅燈（>= 15%）：高風險
+ * 保留既有匯出以相容其他頁面（IntoConsult 等）
  */
 export function getRiskLightInfo(riskPct: number): RiskLightInfo {
   if (riskPct >= 15) {
-    return {
-      level: 'red',
-      label: '高風險',
-      color: '#EF4444',
-    };
+    return { level: 'red', label: '高風險', color: '#EF4444' };
   }
   if (riskPct >= 5) {
-    return {
-      level: 'yellow',
-      label: '中風險',
-      color: '#EAB308',
-    };
+    return { level: 'yellow', label: '中風險', color: '#EAB308' };
   }
-  return {
-    level: 'green',
-    label: '低風險',
-    color: '#10B981',
-  };
+  return { level: 'green', label: '低風險', color: '#10B981' };
 }
 
 function getIsAdmin(): boolean {
@@ -101,63 +102,96 @@ function formatArrivalTime(raw?: string | null): string {
 }
 
 /**
+ * 解析 admit_distribution 的三類機率與最終預測去向
+ */
+export function parseAdmitMetrics(
+  raw?: string | Record<string, string | number> | null,
+  riskPct = 0
+): AdmitMetrics {
+  let icuVal = 0;
+  let wardVal = 0;
+  let dischargeVal = 0;
+
+  if (raw) {
+    try {
+      let obj: Record<string, string | number> | null = null;
+
+      if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed.startsWith('{')) {
+          const normalized = trimmed
+            .replace(/"\s+"/g, '", "')
+            .replace(/\{\s*([A-Za-z0-9_/-]+)"\s*:/g, '{"$1":');
+          obj = JSON.parse(normalized);
+        } else {
+          if (/icu/i.test(trimmed)) {
+            return { label: 'ICU病房', icuPct: 100, wardPct: 0, dischargePct: 0 };
+          }
+          if (/ward|一般病房/i.test(trimmed)) {
+            return { label: '一般病房', icuPct: 0, wardPct: 100, dischargePct: 0 };
+          }
+          if (/discharge|不住院/i.test(trimmed)) {
+            return { label: '不住院', icuPct: 0, wardPct: 0, dischargePct: 100 };
+          }
+        }
+      } else if (typeof raw === 'object') {
+        obj = raw;
+      }
+
+      if (obj && typeof obj === 'object') {
+        for (const [k, v] of Object.entries(obj)) {
+          const num = parseFloat(String(v).replace('%', '').trim());
+          if (Number.isNaN(num)) continue;
+          const keyLower = k.toLowerCase();
+          if (keyLower.includes('icu')) icuVal = num;
+          else if (keyLower.includes('ward')) wardVal = num;
+          else if (keyLower.includes('discharge')) dischargeVal = num;
+        }
+
+        if (icuVal > 0 || wardVal > 0 || dischargeVal > 0) {
+          let label: AdmitDispositionLabel = '不住院';
+          if (icuVal >= wardVal && icuVal >= dischargeVal) label = 'ICU病房';
+          else if (wardVal > icuVal && wardVal >= dischargeVal) label = '一般病房';
+
+          return {
+            label,
+            icuPct: Math.round(icuVal),
+            wardPct: Math.round(wardVal),
+            dischargePct: Math.round(dischargeVal),
+          };
+        }
+      }
+    } catch {
+      if (typeof raw === 'string') {
+        if (/icu/i.test(raw)) {
+          return { label: 'ICU病房', icuPct: 100, wardPct: 0, dischargePct: 0 };
+        }
+        if (/ward|一般病房/i.test(raw)) {
+          return { label: '一般病房', icuPct: 0, wardPct: 100, dischargePct: 0 };
+        }
+        if (/discharge|不住院/i.test(raw)) {
+          return { label: '不住院', icuPct: 0, wardPct: 0, dischargePct: 100 };
+        }
+      }
+    }
+  }
+
+  return {
+    label: riskPct >= 15 ? 'ICU病房' : '不住院',
+    icuPct: riskPct >= 15 ? 100 : 0,
+    wardPct: 0,
+    dischargePct: riskPct >= 15 ? 0 : 100,
+  };
+}
+
+/**
  * 統一解析預測去向，僅回傳 'ICU病房' | '一般病房' | '不住院'
  */
 export function parseAdmitLabel(
   raw?: string | Record<string, string | number> | null,
   riskPct = 0
 ): AdmitDispositionLabel {
-  if (!raw) return riskPct >= 15 ? 'ICU病房' : '不住院';
-
-  try {
-    let obj: Record<string, string | number> | null = null;
-
-    if (typeof raw === 'string') {
-      const trimmed = raw.trim();
-
-      if (trimmed.startsWith('{')) {
-        const normalized = trimmed
-          .replace(/"\s+"/g, '", "')
-          .replace(/\{\s*([A-Za-z0-9_/-]+)"\s*:/g, '{"$1":');
-        obj = JSON.parse(normalized);
-      } else {
-        if (/icu/i.test(trimmed)) return 'ICU病房';
-        if (/ward|一般病房/i.test(trimmed)) return '一般病房';
-        if (/discharge|不住院/i.test(trimmed)) return '不住院';
-      }
-    } else if (typeof raw === 'object') {
-      obj = raw;
-    }
-
-    if (obj && typeof obj === 'object') {
-      let icuVal = 0;
-      let wardVal = 0;
-      let dischargeVal = 0;
-
-      for (const [k, v] of Object.entries(obj)) {
-        const num = parseFloat(String(v).replace('%', '').trim());
-        if (Number.isNaN(num)) continue;
-        const keyLower = k.toLowerCase();
-        if (keyLower.includes('icu')) icuVal = num;
-        else if (keyLower.includes('ward')) wardVal = num;
-        else if (keyLower.includes('discharge')) dischargeVal = num;
-      }
-
-      if (icuVal > 0 || wardVal > 0 || dischargeVal > 0) {
-        if (icuVal >= wardVal && icuVal >= dischargeVal) return 'ICU病房';
-        if (wardVal > icuVal && wardVal >= dischargeVal) return '一般病房';
-        return '不住院';
-      }
-    }
-  } catch {
-    if (typeof raw === 'string') {
-      if (/icu/i.test(raw)) return 'ICU病房';
-      if (/ward|一般病房/i.test(raw)) return '一般病房';
-      if (/discharge|不住院/i.test(raw)) return '不住院';
-    }
-  }
-
-  return riskPct >= 15 ? 'ICU病房' : '不住院';
+  return parseAdmitMetrics(raw, riskPct).label;
 }
 
 export default function WaitingList() {
@@ -169,7 +203,7 @@ export default function WaitingList() {
 
   const [selectedLevel, setSelectedLevel] = useState<number | null>(null);
   const [sortConfig, setSortConfig] = useState<{
-    key: 'time' | 'risk';
+    key: 'time' | 'admit';
     direction: 'asc' | 'desc';
   }>({
     key: 'time',
@@ -296,12 +330,12 @@ export default function WaitingList() {
     }
   });
 
-  const handleSort = (key: 'time' | 'risk') => {
+  const handleSort = (key: 'time' | 'admit') => {
     setSortConfig((prev) => {
       if (prev.key === key) {
         return { key, direction: prev.direction === 'asc' ? 'desc' : 'asc' };
       }
-      return { key, direction: key === 'risk' ? 'desc' : 'asc' };
+      return { key, direction: key === 'admit' ? 'desc' : 'asc' };
     });
   };
 
@@ -312,21 +346,27 @@ export default function WaitingList() {
       result = result.filter((p) => p.triage_degree === selectedLevel);
     }
 
-    if (sortConfig.key) {
-      result.sort((a, b) => {
-        if (sortConfig.key === 'time') {
-          return sortConfig.direction === 'asc'
-            ? a.arrivalTime.localeCompare(b.arrivalTime)
-            : b.arrivalTime.localeCompare(a.arrivalTime);
-        }
-        if (sortConfig.key === 'risk') {
-          return sortConfig.direction === 'asc'
-            ? a.serious_risk_pct - b.serious_risk_pct
-            : b.serious_risk_pct - a.serious_risk_pct;
-        }
-        return 0;
-      });
-    }
+    result.sort((a, b) => {
+      if (sortConfig.key === 'time') {
+        return sortConfig.direction === 'asc'
+          ? a.arrivalTime.localeCompare(b.arrivalTime)
+          : b.arrivalTime.localeCompare(a.arrivalTime);
+      }
+
+      if (sortConfig.key === 'admit') {
+        const mA = parseAdmitMetrics(a.admit_distribution, a.serious_risk_pct);
+        const mB = parseAdmitMetrics(b.admit_distribution, b.serious_risk_pct);
+        const pDiff = admitBadgeStyles[mA.label].priority - admitBadgeStyles[mB.label].priority;
+        if (pDiff !== 0) return sortConfig.direction === 'desc' ? -pDiff : pDiff;
+
+        const icuDiff = mA.icuPct - mB.icuPct;
+        if (icuDiff !== 0) return sortConfig.direction === 'desc' ? -icuDiff : icuDiff;
+
+        return a.arrivalTime.localeCompare(b.arrivalTime);
+      }
+
+      return 0;
+    });
 
     return result;
   }, [activePatients, selectedLevel, sortConfig]);
@@ -515,18 +555,18 @@ export default function WaitingList() {
                   alignItems: 'center',
                   gap: '4px',
                 }}
-                onClick={() => handleSort('risk')}
-                title="點擊依 AI 惡化風險排序"
+                onClick={() => handleSort('admit')}
+                title="點擊依 AI 預後評估排序（ICU 優先）"
               >
-                <span>AI 預測與看診</span>
+                <span>預後與看診</span>
                 <span
                   style={{
-                    color: sortConfig.key === 'risk' ? '#2563EB' : '#94A3B8',
+                    color: sortConfig.key === 'admit' ? '#2563EB' : '#94A3B8',
                     fontWeight: 'bold',
                     fontSize: '15px',
                   }}
                 >
-                  {sortConfig.key === 'risk'
+                  {sortConfig.key === 'admit'
                     ? sortConfig.direction === 'desc'
                       ? '↓'
                       : '↑'
@@ -541,11 +581,11 @@ export default function WaitingList() {
               </div>
             ) : (
               displayedPatients.map((patient) => {
-                const admitPrediction = parseAdmitLabel(
+                const admitMetrics = parseAdmitMetrics(
                   patient.admit_distribution,
                   patient.serious_risk_pct
                 );
-                const riskLight = getRiskLightInfo(patient.serious_risk_pct);
+                const badgeStyle = admitBadgeStyles[admitMetrics.label];
 
                 return (
                   <div
@@ -639,52 +679,27 @@ export default function WaitingList() {
                     </div>
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        <div
-                          style={{
-                            flex: 1,
-                            border: `1px solid ${riskLight.color}44`,
-                            backgroundColor: `${riskLight.color}14`,
-                            borderRadius: '4px',
-                            padding: '4px',
-                            textAlign: 'center',
-                          }}
-                        >
-                          <div style={{ fontSize: '10px', color: riskLight.color }}>
-                            3hr 惡化預測
-                          </div>
-                          <div
-                            style={{
-                              fontSize: '15px',
-                              fontWeight: 'bold',
-                              color: riskLight.color,
-                            }}
-                          >
-                            {patient.serious_risk_pct}%
-                          </div>
+                      <div
+                        style={{
+                          border: `1px solid ${badgeStyle.border}`,
+                          backgroundColor: badgeStyle.bg,
+                          borderRadius: '6px',
+                          padding: '6px 8px',
+                          textAlign: 'center',
+                        }}
+                      >
+                        <div style={{ fontSize: '10px', color: '#6B7280' }}>
+                          預後評估
                         </div>
                         <div
                           style={{
-                            flex: 1,
-                            border: '1px solid #E5E7EB',
-                            borderRadius: '4px',
-                            padding: '4px',
-                            textAlign: 'center',
+                            fontSize: '14px',
+                            fontWeight: 'bold',
+                            color: badgeStyle.color,
+                            marginTop: '1px',
                           }}
                         >
-                          <div style={{ fontSize: '10px', color: '#6B7280' }}>
-                            轉歸預測
-                          </div>
-                          <div
-                            style={{
-                              fontSize: '12px',
-                              fontWeight: 'bold',
-                              color: '#374151',
-                              marginTop: '2px',
-                            }}
-                          >
-                            {admitPrediction}
-                          </div>
+                          {admitMetrics.label}
                         </div>
                       </div>
                       <button
