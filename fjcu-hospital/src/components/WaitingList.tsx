@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo,useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { createClient } from '@supabase/supabase-js';
 import { VitalBar } from '../components/VitalBar';
@@ -38,6 +38,7 @@ interface PredictionPatient {
   gender: string;
   age: number;
   complaint: string;
+  isDemo?: boolean; // 新增：標記是否為前端模擬病患
   vitals: {
     t: number;
     hr: number;
@@ -46,6 +47,12 @@ interface PredictionPatient {
     dbp: number;
     spo2: number;
   };
+}
+// 新增：右上角通知狀態型別
+interface ToastState {
+  title: string;
+  subtitle: string;
+  tone: 'red' | 'blue' | 'slate';
 }
 
 const triageColors: Record<number, string> = {
@@ -193,21 +200,119 @@ export function parseAdmitLabel(
 ): AdmitDispositionLabel {
   return parseAdmitMetrics(raw, riskPct).label;
 }
+// 模擬新增病人資訊
+const DEMO_SURNAMES = ['陳', '林', '黃', '張', '李', '王', '吳', '劉', '蔡', '楊', '許', '鄭', '謝', '郭'];
+const DEMO_GIVEN_NAMES = ['建宏', '怡君', '志明', '雅惠', '家豪', '淑惠', '俊傑', '佩芬', '冠宇', '佳穎', '宗翰', '詩涵', '柏宇', '欣怡'];
+const DEMO_COMPLAINTS: Record<AdmitDispositionLabel, string[]> = {
+  'ICU病房': [
+    '突發喘促、血氧下降，疑似急性呼吸衰竭',
+    '胸痛合併冒冷汗，心電圖待判讀',
+    '意識混亂與高燒，疑似敗血症',
+  ],
+  '一般病房': [
+    '持續發燒與腹痛，需留觀與靜脈輸液',
+    '反覆嘔吐、脫水跡象，建議住院治療',
+    '肺炎追蹤惡化，需抗生素療程',
+  ],
+  '不住院': [
+    '輕微扭傷與局部疼痛，可門診追蹤',
+    '上呼吸道感染症狀，建議居家休息',
+    '皮疹搔癢無全身症狀，可返家觀察',
+  ],
+};
 
+function createDemoPatient(seq: number, minutesFromMidnight: number): PredictionPatient {
+  const name =
+    DEMO_SURNAMES[Math.floor(Math.random() * DEMO_SURNAMES.length)] +
+    DEMO_GIVEN_NAMES[Math.floor(Math.random() * DEMO_GIVEN_NAMES.length)];
+
+  const roll = Math.random();
+  const label: AdmitDispositionLabel =
+    roll < 0.35 ? 'ICU病房' : roll < 0.8 ? '一般病房' : '不住院';
+
+  const riskPct =
+    label === 'ICU病房'
+      ? Math.floor(75 + Math.random() * 24)
+      : label === '一般病房'
+        ? Math.floor(45 + Math.random() * 30)
+        : Math.floor(10 + Math.random() * 30);
+
+  const admit_distribution =
+    label === 'ICU病房'
+      ? { icu: riskPct, ward: Math.max(0, 95 - riskPct), discharge: 5 }
+      : label === '一般病房'
+        ? { icu: 10, ward: riskPct, discharge: Math.max(0, 90 - riskPct) }
+        : { icu: 2, ward: 18, discharge: 80 };
+
+  let t = 36.5, hr = 78, rr = 16, sbp = 118, dbp = 76, spo2 = 98;
+  if (label === 'ICU病房') {
+    t = Number((38.2 + Math.random() * 1.4).toFixed(1));
+    hr = Math.floor(110 + Math.random() * 30);
+    rr = Math.floor(22 + Math.random() * 8);
+    sbp = Math.floor(82 + Math.random() * 22);
+    dbp = Math.floor(50 + Math.random() * 16);
+    spo2 = Math.floor(86 + Math.random() * 8);
+  } else if (label === '一般病房') {
+    t = Number((37.5 + Math.random() * 1.3).toFixed(1));
+    hr = Math.floor(92 + Math.random() * 22);
+    rr = Math.floor(18 + Math.random() * 6);
+    sbp = Math.floor(125 + Math.random() * 35);
+    dbp = Math.floor(78 + Math.random() * 22);
+    spo2 = Math.floor(92 + Math.random() * 5);
+  } else {
+    t = Number((36.2 + Math.random() * 1.1).toFixed(1));
+    hr = Math.floor(66 + Math.random() * 26);
+    rr = Math.floor(14 + Math.random() * 5);
+    sbp = Math.floor(108 + Math.random() * 24);
+    dbp = Math.floor(66 + Math.random() * 20);
+    spo2 = Math.floor(96 + Math.random() * 4);
+  }
+
+  const hh = String(Math.floor(minutesFromMidnight / 60) % 24).padStart(2, '0');
+  const mm = String(minutesFromMidnight % 60).padStart(2, '0');
+  const complaints = DEMO_COMPLAINTS[label];
+  const demoId = 900000 + seq;
+
+  return {
+    prediction_id: demoId,
+    visit_id: demoId,
+    patient_id: demoId,
+    excel_row_id: demoId,
+    patient_name: name,
+    triage_degree: 3,
+    serious_risk_pct: riskPct,
+    admit_distribution,
+    arrivalTime: `${hh}:${mm}`,
+    medicalRecordNo: `DEMO${String(seq).padStart(5, '0')}`,
+    gender: Math.random() < 0.5 ? '男' : '女',
+    age: Math.floor(20 + Math.random() * 65),
+    complaint: complaints[Math.floor(Math.random() * complaints.length)],
+    isDemo: true,
+    vitals: { t, hr, rr, sbp, dbp, spo2 },
+  };
+}
 export default function WaitingList() {
   const [patients, setPatients] = useState<PredictionPatient[]>([]);
+  // 新增：Demo 模擬病患、高亮 ID、通知與計數器
+  const [demoPatients, setDemoPatients] = useState<PredictionPatient[]>([]);
+  const [lastAddedId, setLastAddedId] = useState<number | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const demoSeqRef = useRef(1);
+  const demoMinuteRef = useRef(12 * 60 + 55);
+  const toastTimerRef = useRef<number | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const navigate = useNavigate();
   const isAdmin = getIsAdmin();
 
   const [selectedLevel, setSelectedLevel] = useState<number | null>(null);
+  // 預設改為 AI 急迫度排序 ('admit')
   const [sortConfig, setSortConfig] = useState<{
     key: 'time' | 'admit';
     direction: 'asc' | 'desc';
   }>({
-    key: 'time',
-    direction: 'asc',
+    key: 'admit',
+    direction: 'desc',
   });
 
   useEffect(() => {
@@ -321,7 +426,10 @@ export default function WaitingList() {
     };
   }, []);
 
-  const activePatients = patients;
+  const activePatients = useMemo(
+    () => [...demoPatients, ...patients],
+    [demoPatients, patients]
+  );
 
   const counts = { total: activePatients.length, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   activePatients.forEach((p) => {
@@ -329,6 +437,78 @@ export default function WaitingList() {
       counts[p.triage_degree as keyof typeof counts]++;
     }
   });
+
+  const showToast = (nextToast: ToastState) => {
+    setToast(nextToast);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 4200);
+  };
+
+  const sortByUrgency = (list: PredictionPatient[]) => {
+    return [...list].sort((a, b) => {
+      if (a.triage_degree !== b.triage_degree) {
+        return a.triage_degree - b.triage_degree;
+      }
+      const mA = parseAdmitMetrics(a.admit_distribution, a.serious_risk_pct);
+      const mB = parseAdmitMetrics(b.admit_distribution, b.serious_risk_pct);
+      const pDiff = admitBadgeStyles[mB.label].priority - admitBadgeStyles[mA.label].priority;
+      if (pDiff !== 0) return pDiff;
+
+      const riskDiff = b.serious_risk_pct - a.serious_risk_pct;
+      if (riskDiff !== 0) return riskDiff;
+
+      return a.arrivalTime.localeCompare(b.arrivalTime);
+    });
+  };
+
+  const handleAddDemoPatient = () => {
+    const newPatient = createDemoPatient(demoSeqRef.current++, demoMinuteRef.current++);
+    const nextDemoList = [newPatient, ...demoPatients];
+    const nextAll = [...nextDemoList, ...patients];
+
+    setDemoPatients(nextDemoList);
+    setLastAddedId(newPatient.prediction_id);
+    setSortConfig({ key: 'admit', direction: 'desc' });
+
+    if (selectedLevel !== null && selectedLevel !== 3) {
+      setSelectedLevel(null);
+    }
+
+    const sortedAll = sortByUrgency(nextAll);
+    const overallRank = sortedAll.findIndex((p) => p.prediction_id === newPatient.prediction_id) + 1;
+    const newLabel = parseAdmitLabel(newPatient.admit_distribution, newPatient.serious_risk_pct);
+    const sameGroup = sortedAll.filter(
+      (p) =>
+        p.triage_degree === newPatient.triage_degree &&
+        parseAdmitLabel(p.admit_distribution, p.serious_risk_pct) === newLabel
+    );
+    const groupRank = sameGroup.findIndex((p) => p.prediction_id === newPatient.prediction_id) + 1;
+
+    setTimeout(() => {
+      const el = document.getElementById(`patient-row-${newPatient.prediction_id}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+
+    showToast({
+      title: `已新增 ${newPatient.patient_name}（檢傷 3 級 / ${newLabel} / 風險 ${newPatient.serious_risk_pct}%）`,
+      subtitle: `排於「3級 · ${newLabel}」第 ${groupRank} 位（總排序第 ${overallRank} 位）`,
+      tone: newLabel === 'ICU病房' ? 'red' : 'blue',
+    });
+  };
+
+  const handleResetDemo = () => {
+    setDemoPatients([]);
+    setLastAddedId(null);
+    demoSeqRef.current = 1;
+    demoMinuteRef.current = 12 * 60 + 55;
+    showToast({
+      title: '已重置模擬名單',
+      subtitle: '目前顯示原始資料庫候診病患。',
+      tone: 'slate',
+    });
+  };
 
   const handleSort = (key: 'time' | 'admit') => {
     setSortConfig((prev) => {
@@ -346,29 +526,17 @@ export default function WaitingList() {
       result = result.filter((p) => p.triage_degree === selectedLevel);
     }
 
-    result.sort((a, b) => {
-      if (sortConfig.key === 'time') {
-        return sortConfig.direction === 'asc'
+    if (sortConfig.key === 'time') {
+      result.sort((a, b) =>
+        sortConfig.direction === 'asc'
           ? a.arrivalTime.localeCompare(b.arrivalTime)
-          : b.arrivalTime.localeCompare(a.arrivalTime);
-      }
+          : b.arrivalTime.localeCompare(a.arrivalTime)
+      );
+      return result;
+    }
 
-      if (sortConfig.key === 'admit') {
-        const mA = parseAdmitMetrics(a.admit_distribution, a.serious_risk_pct);
-        const mB = parseAdmitMetrics(b.admit_distribution, b.serious_risk_pct);
-        const pDiff = admitBadgeStyles[mA.label].priority - admitBadgeStyles[mB.label].priority;
-        if (pDiff !== 0) return sortConfig.direction === 'desc' ? -pDiff : pDiff;
-
-        const icuDiff = mA.icuPct - mB.icuPct;
-        if (icuDiff !== 0) return sortConfig.direction === 'desc' ? -icuDiff : icuDiff;
-
-        return a.arrivalTime.localeCompare(b.arrivalTime);
-      }
-
-      return 0;
-    });
-
-    return result;
+    const sorted = sortByUrgency(result);
+    return sortConfig.direction === 'desc' ? sorted : sorted.reverse();
   }, [activePatients, selectedLevel, sortConfig]);
 
   const gridLayout = '80px 110px 140px 90px minmax(220px, 1fr) 340px 200px';
@@ -444,6 +612,44 @@ export default function WaitingList() {
             </button>
           ))}
         </div>
+        {/* 新增：右側 Demo 測試按鈕區 */}
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {demoPatients.length > 0 && (
+            <button
+              type="button"
+              onClick={handleResetDemo}
+              style={{
+                padding: '7px 12px',
+                borderRadius: '8px',
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#F8FAFC',
+                color: '#475569',
+                fontSize: '12px',
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              重置名單（已加 {demoPatients.length}）
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleAddDemoPatient}
+            style={{
+              padding: '7px 14px',
+              borderRadius: '8px',
+              border: 'none',
+              background: 'linear-gradient(180deg, #F97316 0%, #EA580C 100%)',
+              color: '#fff',
+              fontSize: '13px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              boxShadow: '0 2px 6px rgba(234, 88, 12, 0.35)',
+            }}
+          >
+            ＋ 新增隨機模擬病患
+          </button>
+        </div>
       </div>
     );
   };
@@ -457,6 +663,41 @@ export default function WaitingList() {
         flexDirection: 'column',
       }}
     >
+    <style>{`
+        @keyframes rowPulseHighlight {
+          0% { background-color: #FEE2E2; box-shadow: inset 4px 0 0 #EF4444; }
+          50% { background-color: #FEF2F2; box-shadow: inset 4px 0 0 #EF4444; }
+          100% { background-color: #FFFFFF; box-shadow: inset 0 0 0 transparent; }
+        }
+        .demo-row-highlight {
+          animation: rowPulseHighlight 2.2s ease-in-out 2;
+        }
+      `}</style>
+
+      {toast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '20px',
+            right: '20px',
+            zIndex: 9999,
+            maxWidth: '360px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            color: '#fff',
+            boxShadow: '0 10px 25px rgba(0,0,0,0.18)',
+            backgroundColor:
+              toast.tone === 'red'
+                ? '#DC2626'
+                : toast.tone === 'blue'
+                  ? '#2563EB'
+                  : '#334155',
+          }}
+        >
+          <div style={{ fontSize: '13px', fontWeight: 700, lineHeight: 1.4 }}>{toast.title}</div>
+          <div style={{ fontSize: '12px', opacity: 0.92, marginTop: '2px' }}>{toast.subtitle}</div>
+        </div>
+      )}
       {renderTopBar()}
 
       <div style={{ padding: '0 24px', flex: 1, overflow: 'auto' }}>
@@ -590,6 +831,8 @@ export default function WaitingList() {
                 return (
                   <div
                     key={patient.prediction_id}
+                    id={`patient-row-${patient.prediction_id}`}
+                    className={patient.prediction_id === lastAddedId ? 'demo-row-highlight' : undefined}
                     style={{
                       display: 'grid',
                       gridTemplateColumns: gridLayout,
@@ -707,6 +950,14 @@ export default function WaitingList() {
                         disabled={isAdmin}
                         onClick={() => {
                           if (isAdmin) return;
+                          if (patient.isDemo) {
+                          showToast({
+                            title: `模擬病患：${patient.patient_name}`,
+                            subtitle: '此筆資料僅供前端排序展示，未寫入資料庫。',
+                            tone: 'slate',
+                          });
+                          return;
+                          }
                           navigate(`/into-consult/${patient.prediction_id}`, {
                             state: { patient },
                           });
