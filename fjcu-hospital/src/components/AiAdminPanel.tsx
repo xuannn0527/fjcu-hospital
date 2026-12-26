@@ -8,8 +8,6 @@ import {
   ArrowLeft,
   ShieldCheck,
   Search,
-  RefreshCw,
-  CheckCircle2,
   History,
   Layers,
 } from 'lucide-react';
@@ -61,14 +59,6 @@ interface ModelSwapLog {
   fromModel: string;
   toModel: string;
   reason: string;
-}
-
-interface ModelSnapshot {
-  id: string;
-  time: string;
-  sampleCount: number;
-  note: string;
-  models: ModelRegistryItem[];
 }
 
 interface FiveModelPredItem {
@@ -160,22 +150,21 @@ export default function AiAdminPanel() {
 
   // 模型管理狀態（由 FastAPI /api/admin/* 驅動）
   const [models, setModels] = useState<ModelRegistryItem[]>([]);
-  const [activeModelKey, setActiveModelKey] = useState<ModelKey>('catboost');
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
   const [modelsError, setModelsError] = useState<string>('');
-  const [swappingKey, setSwappingKey] = useState<ModelKey | null>(null);
   const [swapLogs, setSwapLogs] = useState<ModelSwapLog[]>([]);
+  const [versions, setVersions] = useState<string[]>([]);
+  const [activeVersion, setActiveVersion] = useState<string | null>(null);
+  const [switchingVersion, setSwitchingVersion] = useState<string | null>(null);
   const [clearingLogs, setClearingLogs] = useState<boolean>(false);
-  const [snapshots, setSnapshots] = useState<ModelSnapshot[]>([]);
+  const [versionMetrics, setVersionMetrics] = useState<Record<string, ModelRegistryItem[]>>({});
+  const [baseVersion, setBaseVersion] = useState<string>('');
 
   // 單病患五模型預測（由 FastAPI /api/admin/patients/{visitId}/five-models 驅動）
   const [fiveModelPreds, setFiveModelPreds] = useState<FiveModelPredItem[]>([]);
   const [fivePredLoading, setFivePredLoading] = useState<boolean>(false);
 
   // 增量資料與五模型同步狀態
-  const [batchSamples, setBatchSamples] = useState<number>(1000);
-  const [hasNewData, setHasNewData] = useState<boolean>(false);
-  const [retraining, setRetraining] = useState<boolean>(false);
 
   const filteredPatients = useMemo(() => {
     const q = patientSearch.trim().toLowerCase();
@@ -198,13 +187,9 @@ export default function AiAdminPanel() {
     );
   }, [patientsData, filteredPatients, selectedPatientId]);
 
-  const activeModel = useMemo(
-    () => models.find((m) => m.key === activeModelKey) || models[0] || null,
-    [models, activeModelKey]
-  );
 
   // 載入 FastAPI 模型總覽與替換歷程
-  const fetchAdminModels = async (recordSnapshotNote?: string) => {
+  const fetchAdminModels = async () => {
     setModelsLoading(true);
     setModelsError('');
     try {
@@ -216,32 +201,11 @@ export default function AiAdminPanel() {
       const data = await res.json();
       const list: ModelRegistryItem[] = Array.isArray(data.models) ? data.models : [];
       setModels(list);
-      if (data.activeModelKey) {
-        setActiveModelKey(data.activeModelKey);
-      } else if (list[0]?.key) {
-        setActiveModelKey(list[0].key);
-      }
+      setVersions(Array.isArray(data.versions) ? data.versions : []);
+      setActiveVersion(data.activeVersion ?? null);
+      setVersionMetrics(data.versionMetrics || {});
       setSwapLogs(Array.isArray(data.swapLogs) ? data.swapLogs : []);
 
-      const totalSamples = list[0]
-        ? Number(list[0].trainSamples || 800) + Number(list[0].testSamples || 200)
-        : 1000;
-      setBatchSamples(totalSamples);
-
-      if (list.length > 0) {
-        const nowStr = new Date().toLocaleString('zh-TW', { hour12: false });
-        setSnapshots((prev) => {
-          if (!recordSnapshotNote && prev.length > 0) return prev;
-          const snap: ModelSnapshot = {
-            id: `snap-${Date.now()}`,
-            time: data.updatedAt || nowStr,
-            sampleCount: totalSamples,
-            note: recordSnapshotNote || '初始績效基準（五模型同步）',
-            models: list.map((m) => ({ ...m })),
-          };
-          return [snap, ...prev].slice(0, 15);
-        });
-      }
     } catch (err: any) {
       console.error('載入模型總覽失敗:', err);
       setModelsError(err?.message || '無法取得後端模型指標');
@@ -365,54 +329,30 @@ export default function AiAdminPanel() {
     return () => {
       cancelled = true;
     };
-  }, [currentPatient?.visitId, currentPatient?.name]);
+  }, [currentPatient?.visitId, currentPatient?.name, activeVersion]);
 
   const handleSelectPatient = (newId: string) => {
     setSelectedPatientId(newId);
   };
 
-  const handleSwapModel = async (targetKey: ModelKey) => {
-    if (targetKey === activeModelKey || swappingKey) return;
-    setSwappingKey(targetKey);
+  const handleActivateVersion = async (version: string) => {
+    if (version === activeVersion || switchingVersion) return;
+    setSwitchingVersion(version);
     setModelsError('');
     try {
-      const res = await fetch(`${API_BASE}/api/admin/models/swap`, {
+      const res = await fetch(`${API_BASE}/api/admin/versions/activate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          target_key: targetKey,
-          reason: '版本歷程一鍵替換啟用模型',
-        }),
+        body: JSON.stringify({ version, reason: '版本歷程切換版本' }),
       });
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(text || `HTTP ${res.status}`);
-      }
-      const data = await res.json();
-      if (Array.isArray(data.models)) setModels(data.models);
-      if (data.activeModelKey) setActiveModelKey(data.activeModelKey);
-      if (Array.isArray(data.swapLogs)) setSwapLogs(data.swapLogs);
+      if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+      await fetchAdminModels();
     } catch (err: any) {
-      console.error('替換模型失敗:', err);
-      setModelsError(err?.message || '替換模型失敗');
+      console.error('切換版本失敗:', err);
+      setModelsError(err?.message || '切換版本失敗');
     } finally {
-      setSwappingKey(null);
+      setSwitchingVersion(null);
     }
-  };
-
-  const handleSimulateNewBatch = () => {
-    setBatchSamples((prev) => prev + 20);
-    setHasNewData(true);
-  };
-
-  const handleRetrainModels = async () => {
-    if (!hasNewData || retraining) return;
-    setRetraining(true);
-    setTimeout(async () => {
-      await fetchAdminModels(`五模型同步更新（保留前版績效快照）`);
-      setHasNewData(false);
-      setRetraining(false);
-    }, 350);
   };
 
   const handleClearSwapLogs = async () => {
@@ -700,7 +640,7 @@ export default function AiAdminPanel() {
               <span>目前啟用</span>
               <span style={{ color: '#34D399', fontWeight: 700 }}>● 已連線</span>
             </div>
-            <div style={{ color: '#F8FAFC', fontWeight: 700 }}>{activeModel?.name || '載入中...'}</div>
+            <div style={{ color: '#F8FAFC', fontWeight: 700 }}>{activeVersion || '尚未啟用版本'}</div>
           </div>
 
           <button
@@ -772,7 +712,7 @@ export default function AiAdminPanel() {
                 { title: '加護病房 (ICU)', value: `${dashboardStats.icuCount} 人`, sub: `佔比 ${pctLabel(dashboardStats.icuCount)}%`, color: '#F87171' },
                 { title: '住院 (Ward)', value: `${dashboardStats.wardCount} 人`, sub: `佔比 ${pctLabel(dashboardStats.wardCount)}%`, color: '#FBBF24' },
                 { title: '平均 ICU 分數', value: dashboardStats.avgIcu, sub: '同類依機率排序', color: '#38BDF8' },
-                { title: '目前啟用模型', value: activeModel?.name || '—', sub: '後端狀態檔同步', color: '#34D399' },
+                { title: '目前模型版本', value: activeVersion || '—', sub: '後端狀態檔同步', color: '#34D399' },
               ].map((kpi) => (
                 <div key={kpi.title} style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '10px', padding: '14px 16px' }}>
                   <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '8px' }}>{kpi.title}</div>
@@ -926,7 +866,7 @@ export default function AiAdminPanel() {
                   五模型目前績效
                 </div>
                 <span style={{ fontSize: '11px', color: '#94A3B8' }}>
-                  啟用中：{activeModel?.name || '—'}（替換與歷程請至「版本歷程」）
+                  版本：{activeVersion || '—'}（切換請至「版本歷程」）
                 </span>
               </div>
               {modelsLoading ? (
@@ -953,14 +893,10 @@ export default function AiAdminPanel() {
                     </thead>
                     <tbody>
                       {models.map((m) => {
-                        const isActive = m.key === activeModelKey;
                         return (
-                          <tr key={m.key} style={{ borderBottom: '1px solid #111827', backgroundColor: isActive ? 'rgba(16, 185, 129, 0.06)' : 'transparent' }}>
+                          <tr key={m.key} style={{ borderBottom: '1px solid #111827' }}>
                             <td style={{ padding: '10px 6px', color: '#F8FAFC', fontWeight: 700 }}>
                               {m.name}
-                              {isActive && (
-                                <span style={{ marginLeft: '8px', fontSize: '10px', color: '#34D399' }}>● 啟用中</span>
-                              )}
                             </td>
                             <td style={{ padding: '10px 6px', fontFamily: 'monospace' }}>{m.trainSamples} / {m.testSamples}</td>
                             <td style={{ padding: '10px 6px', fontFamily: 'monospace' }}>{formatMetric(m.trainAcc)}</td>
@@ -1001,14 +937,13 @@ export default function AiAdminPanel() {
               ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '8px' }}>
                   {fiveModelPreds.map((pred) => {
-                    const isActive = pred.key === activeModelKey;
                     const label = pred.label || '不住院';
                     return (
                       <div
                         key={pred.key}
                         style={{
                           backgroundColor: '#090E1A',
-                          border: `1px solid ${isActive ? '#34D399' : '#1E293B'}`,
+                          border: '1px solid #1E293B',
                           borderRadius: '10px',
                           padding: '12px 10px',
                           textAlign: 'center',
@@ -1044,10 +979,10 @@ export default function AiAdminPanel() {
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px', flexWrap: 'wrap', gap: '12px' }}>
               <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F8FAFC' }}>
-                版本歷程與模型更換
+                版本歷程
               </h2>
               <span style={{ fontSize: '12px', color: '#94A3B8' }}>
-                五模型同步更新時，既有績效快照會保留供對照
+                切換版本後，可在下方比較績效變動
               </span>
             </div>
 
@@ -1068,108 +1003,94 @@ export default function AiAdminPanel() {
               </div>
             )}
 
-            {/* 五模型同步控制列 */}
-            <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '16px', marginBottom: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-              <div>
-                <div style={{ fontSize: '13px', fontWeight: 800, color: '#F8FAFC' }}>
-                  五模型同步狀態：目前 {batchSamples} 筆（{hasNewData ? '偵測到新資料，可同步五個模型並保留前版績效' : '無新資料，維持現有五模型'}）
-                </div>
-              </div>
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  onClick={handleSimulateNewBatch}
-                  style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid #334155', backgroundColor: '#111827', color: '#E2E8F0', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}
-                >
-                  模擬新增 +20 筆
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasNewData || retraining}
-                  onClick={handleRetrainModels}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '8px 14px',
-                    borderRadius: '8px',
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    backgroundColor: hasNewData ? 'rgba(2, 132, 199, 0.25)' : '#090E1A',
-                    color: hasNewData ? '#7DD3FC' : '#64748B',
-                    fontSize: '12px',
-                    fontWeight: 700,
-                    cursor: hasNewData && !retraining ? 'pointer' : 'not-allowed',
-                  }}
-                >
-                  <RefreshCw size={13} />
-                  <span>{retraining ? '五模型同步中...' : '五模型同步更新'}</span>
-                </button>
-              </div>
+            {/* 版本切換：指標表格與病患預測一起切換 */}
+            <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '16px', marginBottom: '16px', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 800, color: '#F8FAFC', marginRight: '8px' }}>
+                模型版本：{activeVersion || '尚未啟用版本'}
+              </span>
+              {versions.length === 0 && (
+                <span style={{ fontSize: '12px', color: '#64748B' }}>尚無版本，請先執行 python versions.py v1.0</span>
+              )}
+              {versions.map((v) => {
+                const isActive = v === activeVersion;
+                return (
+                  <button
+                    key={v}
+                    type="button"
+                    disabled={isActive || Boolean(switchingVersion)}
+                    onClick={() => handleActivateVersion(v)}
+                    style={{ padding: '6px 12px', borderRadius: '6px', border: `1px solid ${isActive ? 'rgba(52, 211, 153, 0.45)' : '#475569'}`, backgroundColor: isActive ? 'rgba(16, 185, 129, 0.08)' : '#1E293B', color: isActive ? '#34D399' : '#F8FAFC', fontSize: '12px', fontWeight: 700, cursor: isActive || switchingVersion ? 'default' : 'pointer' }}
+                  >
+                    {isActive ? `${v} 啟用中` : switchingVersion === v ? '切換中...' : `切換至 ${v}`}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* 模型更換區 + 替換歷程 */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: '16px', marginBottom: '16px' }}>
-              <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
-                <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '12px' }}>
-                  啟用模型更換
+            {/* 績效變動 */}
+            {(() => {
+              const others = versions.filter((v) => v !== activeVersion);
+              const base = others.includes(baseVersion) ? baseVersion : others[others.length - 1];
+              const diff = (now: unknown, old: unknown) => {
+                const a = parseFloat(String(now));
+                const b = parseFloat(String(old));
+                if (Number.isNaN(a) || Number.isNaN(b)) return <span style={{ color: '#64748B' }}>—</span>;
+                const d = a - b;
+                const flat = Math.abs(d) < 0.00001;
+                return (
+                  <span style={{ color: flat ? '#94A3B8' : d > 0 ? '#34D399' : '#F87171', fontWeight: 700 }}>
+                    {flat ? '持平' : `${d > 0 ? '▲ +' : '▼ '}${d.toFixed(Math.abs(a) > 1 ? 1 : 3)}`}
+                  </span>
+                );
+              };
+              return (
+                <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px', overflowX: 'auto' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>
+                    績效變動（目前 {activeVersion || '—'}）
+                    {base && (
+                      <label style={{ fontSize: '12px', color: '#94A3B8' }}>
+                        比較基準{' '}
+                        <select value={base} onChange={(e) => setBaseVersion(e.target.value)} style={{ backgroundColor: '#111827', color: '#E2E8F0', border: '1px solid #334155', borderRadius: '6px', padding: '4px 8px' }}>
+                          {others.map((v) => <option key={v} value={v}>{v}</option>)}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  {!activeVersion || !base ? (
+                    <div style={{ fontSize: '12px', color: '#64748B' }}>請先啟用一個版本，且至少要有兩個版本才能比較</div>
+                  ) : (
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', color: '#CBD5E1', textAlign: 'left' }}>
+                      <thead>
+                        <tr style={{ color: '#94A3B8' }}>
+                          {['模型', 'Train Acc', '變動', 'Test Acc', '變動', 'Macro-F1', '變動', 'ICU F1', '變動'].map((h, i) => <th key={i} style={{ padding: '8px 6px' }}>{h}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {models.map((m) => {
+                          const old = versionMetrics[base]?.find((o) => o.key === m.key);
+                          return (
+                            <tr key={m.key} style={{ borderTop: '1px solid #1E293B' }}>
+                              <td style={{ padding: '8px 6px', fontWeight: 700, color: '#F8FAFC' }}>{m.name}</td>
+                              {([[m.trainAcc, old?.trainAcc], [m.testAcc, old?.testAcc], [m.macroF1, old?.macroF1], [m.icuF1, old?.icuF1]] as const).flatMap(([now, prev], i) => [
+                                <td key={`v${i}`} style={{ padding: '8px 6px', fontFamily: 'monospace' }}>{formatMetric(now)}</td>,
+                                <td key={`d${i}`} style={{ padding: '8px 6px', fontFamily: 'monospace' }}>{diff(now, prev)}</td>,
+                              ])}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {models.map((m) => {
-                    const isActive = m.key === activeModelKey;
-                    const isSwapping = swappingKey === m.key;
-                    return (
-                      <div
-                        key={m.key}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '10px 12px',
-                          borderRadius: '8px',
-                          border: `1px solid ${isActive ? 'rgba(52, 211, 153, 0.45)' : '#1E293B'}`,
-                          backgroundColor: isActive ? 'rgba(16, 185, 129, 0.08)' : '#090E1A',
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontSize: '13px', fontWeight: 700, color: '#F8FAFC' }}>{m.name}</div>
-                          <div style={{ fontSize: '11px', color: '#94A3B8', fontFamily: 'monospace' }}>
-                            Test Acc {formatMetric(m.testAcc)} · Macro-F1 {formatMetric(m.macroF1)}
-                          </div>
-                        </div>
-                        {isActive ? (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#34D399', fontSize: '12px', fontWeight: 700 }}>
-                            <CheckCircle2 size={14} /> 啟用中
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={Boolean(swappingKey)}
-                            onClick={() => handleSwapModel(m.key)}
-                            style={{
-                              padding: '6px 12px',
-                              borderRadius: '6px',
-                              border: '1px solid #475569',
-                              backgroundColor: '#1E293B',
-                              color: '#F8FAFC',
-                              fontSize: '11px',
-                              fontWeight: 700,
-                              cursor: swappingKey ? 'not-allowed' : 'pointer',
-                            }}
-                          >
-                            {isSwapping ? '替換中...' : '一鍵替換'}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
+              );
+            })()}
+            {/* 版本切換歷程 */}
+            <div style={{ marginTop: '16px' }}>
               <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '14px', fontWeight: 800, color: '#F8FAFC' }}>
                     <History size={16} color="#C4B5FD" />
-                    <span>模型替換歷程</span>
+                    <span>版本切換歷程</span>
                   </div>
                   {swapLogs.length > 0 && (
                     <button
@@ -1193,7 +1114,7 @@ export default function AiAdminPanel() {
                 </div>
                 {swapLogs.length === 0 ? (
                   <div style={{ padding: '24px 0', textAlign: 'center', fontSize: '12px', color: '#64748B' }}>
-                    尚無替換歷程
+                    尚無切換歷程
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '280px', overflowY: 'auto' }}>
@@ -1211,36 +1132,6 @@ export default function AiAdminPanel() {
                   </div>
                 )}
               </div>
-            </div>
-
-            {/* 保留的績效快照 */}
-            <div style={{ backgroundColor: '#0E1626', border: '1px solid #1E293B', borderRadius: '12px', padding: '18px' }}>
-              <div style={{ fontSize: '14px', fontWeight: 800, color: '#F8FAFC', marginBottom: '12px' }}>
-                保留績效快照
-              </div>
-              {snapshots.length === 0 ? (
-                <div style={{ padding: '16px 0', textAlign: 'center', fontSize: '12px', color: '#64748B' }}>
-                  尚無快照紀錄
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {snapshots.map((snap) => (
-                    <div key={snap.id} style={{ backgroundColor: '#090E1A', border: '1px solid #1E293B', borderRadius: '8px', padding: '12px 14px', fontSize: '12px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', color: '#94A3B8', marginBottom: '6px' }}>
-                        <strong style={{ color: '#E2E8F0' }}>{snap.note}</strong>
-                        <span style={{ fontFamily: 'monospace' }}>{snap.time} · {snap.sampleCount} 筆</span>
-                      </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', fontSize: '11px', color: '#CBD5E1', fontFamily: 'monospace' }}>
-                        {snap.models.map((m) => (
-                          <span key={m.key}>
-                            {m.name}: Test {formatMetric(m.testAcc)} / F1 {formatMetric(m.macroF1)}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         ) : (
