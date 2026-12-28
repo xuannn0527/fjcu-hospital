@@ -537,7 +537,8 @@ export default function AiAdminPanel() {
       style={{
         display: 'grid',
         gridTemplateColumns: '230px minmax(0, 1fr)',
-        minHeight: '100vh',
+        height: '100vh',
+        overflow: 'hidden',
         backgroundColor: '#070B14',
         color: '#E2E8F0',
         fontFamily: 'sans-serif',
@@ -545,6 +546,9 @@ export default function AiAdminPanel() {
     >
       <aside
         style={{
+          height: '100vh',
+          boxSizing: 'border-box',
+          overflowY: 'auto',
           backgroundColor: '#0B1120',
           borderRight: '1px solid #1E293B',
           padding: '20px 14px',
@@ -679,7 +683,7 @@ export default function AiAdminPanel() {
         </div>
       </aside>
 
-      <main style={{ padding: '22px 26px', overflowY: 'auto' }}>
+      <main style={{ minHeight: 0, padding: '22px 26px', overflowY: 'auto' }}>
         {loading ? (
           <div style={{ padding: '48px', textAlign: 'center', color: '#94A3B8' }}>
             正在載入 Supabase 預後與病患統計...

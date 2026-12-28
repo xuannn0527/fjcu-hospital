@@ -1,7 +1,8 @@
 /* 病例 - 預設整寬表格，點選病患後切換為左清單 + 右處置紀錄詳情雙欄（已串接 Supabase） */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { Search } from 'lucide-react';
 import { useProcessedPatients } from '../context/useProcessedPatients';
 import { parseAdmitLabel, type AdmitDispositionLabel } from './WaitingList';
 
@@ -11,7 +12,6 @@ const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 interface RecordDetailItem {
   id: string;
-  decisionId?: number | string;
   visitId?: number | string;
   name: string;
   gender: string;
@@ -21,11 +21,10 @@ interface RecordDetailItem {
   complaint: string;
   arrivalTime: string;
   completedTime: string;
+  completedAt: string;
   decision: string;
   disposition: string;
-  doctorNote: string;
   doctorName: string;
-  riskPercent: number;
   aiDispositionLabel: AdmitDispositionLabel;
   treatments: { category: string; title: string }[];
   vitals: {
@@ -61,6 +60,24 @@ function formatShortListDate(dateStr: string): string {
     return `${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')} ${match[3]}`;
   }
   return dateStr || '12-11 20:37';
+}
+
+function toDateInputValue(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function shiftDate(dateValue: string, offset: number): string {
+  const [year, month, day] = dateValue.split('-').map(Number);
+  const date = new Date(year, month - 1, day);
+  date.setDate(date.getDate() + offset);
+  return toDateInputValue(date);
+}
+
+function formatDateLabel(dateValue: string): string {
+  return dateValue.replaceAll('-', '/');
 }
 
 function normalizeOrdersList(
@@ -112,11 +129,14 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [searchText, setSearchText] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [startDate, setStartDate] = useState(() => toDateInputValue(new Date()));
+  const [endDate, setEndDate] = useState(() => toDateInputValue(new Date()));
   const [page, setPage] = useState(1);
-  const [isEditing, setIsEditing] = useState(false);
-  const [editNote, setEditNote] = useState('');
-  const [editDisposition, setEditDisposition] = useState('');
+  const [listWidth, setListWidth] = useState(42);
+  const [isResizing, setIsResizing] = useState(false);
+  const layoutRef = useRef<HTMLDivElement>(null);
 
   const pageSize = 8;
 
@@ -143,7 +163,10 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
         supabase.from('ed_visits').select('*'),
         supabase.from('patients').select('*'),
         supabase.from('vitals').select('*').order('measured_at', { ascending: false }),
-        supabase.from('predictions').select('*').order('prediction_id', { ascending: false }),
+        supabase
+          .from('predictions')
+          .select('visit_id, prediction_id, admit_distribution')
+          .order('prediction_id', { ascending: false }),
         supabase.from('users').select('*'),
       ]);
 
@@ -195,7 +218,6 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
         const pred = latestPredByVisit.get(visitKey) || {};
         const user = userMap.get(String(d.user_id ?? '')) || {};
 
-        const riskPct = Number(pred.serious_risk_pct ?? 0) || 0;
         const selectedOrders = normalizeOrdersList(d.selected_orders, '處置');
         const recommendedOrders = normalizeOrdersList(d.recommended_orders, '建議處置');
         const treatments = selectedOrders.length > 0 ? selectedOrders : recommendedOrders;
@@ -212,7 +234,6 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
 
         return {
           id: String(d.decision_id ?? d.visit_id ?? idx + 1),
-          decisionId: d.decision_id,
           visitId: d.visit_id,
           name: patient.patient_name || `病患 ${patientKey || idx + 1}`,
           gender: patient.gender || '未提供',
@@ -222,12 +243,11 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
           complaint: visit.complaint || '無特殊主訴紀錄',
           arrivalTime: formatDateTimeDisplay(visit.arrival_time, '--'),
           completedTime: formatDateTimeDisplay(completedRaw),
+          completedAt: completedRaw ? String(completedRaw) : '',
           decision: d.adoption_status || '同意並採納建議',
           disposition: d.final_disposition || '急診留觀室（繼續觀察 6-24 小時）',
-          doctorNote: String(d.doctor_note ?? d.note ?? ''),
           doctorName: String(doctorDisplay),
-          riskPercent: riskPct,
-          aiDispositionLabel: parseAdmitLabel(pred.admit_distribution, riskPct),
+          aiDispositionLabel: parseAdmitLabel(pred.admit_distribution),
           treatments,
           vitals: {
             t: vital.t ?? '--',
@@ -256,56 +276,40 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
 
   const filteredRecords = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return records;
-    return records.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        String(r.medicalRecordNo).toLowerCase().includes(q) ||
-        r.complaint.toLowerCase().includes(q) ||
-        r.disposition.toLowerCase().includes(q) ||
-        r.decision.toLowerCase().includes(q)
-    );
-  }, [records, searchQuery]);
+    return records.filter((record) => {
+      const completedDate = new Date(record.completedAt);
+      if (Number.isNaN(completedDate.getTime())) return false;
+      const recordDate = toDateInputValue(completedDate);
+      if (recordDate < startDate || recordDate > endDate) return false;
+      if (!q) return true;
+      return (
+        record.name.toLowerCase().includes(q) ||
+        String(record.medicalRecordNo).toLowerCase().includes(q) ||
+        record.complaint.toLowerCase().includes(q) ||
+        record.disposition.toLowerCase().includes(q) ||
+        record.decision.toLowerCase().includes(q)
+      );
+    });
+  }, [records, searchQuery, startDate, endDate]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
   const pagedRecords = filteredRecords.slice((page - 1) * pageSize, page * pageSize);
 
   const selectedRecord = useMemo(
-    () => records.find((r) => r.id === selectedId) || null,
-    [records, selectedId]
+    () => filteredRecords.find((r) => r.id === selectedId) || null,
+    [filteredRecords, selectedId]
   );
 
   const handleSelectRecord = (rec: RecordDetailItem) => {
     setSelectedId(rec.id);
-    setIsEditing(false);
-    setEditNote(rec.doctorNote || '');
-    setEditDisposition(rec.disposition);
   };
 
-  const handleSaveEdit = async () => {
-    if (!selectedRecord) return;
-
-    if (selectedRecord.decisionId !== undefined) {
-      const { error } = await supabase
-        .from('decisions')
-        .update({ final_disposition: editDisposition })
-        .eq('decision_id', selectedRecord.decisionId);
-
-      if (error) {
-        console.error('更新 decisions 失敗:', error);
-        alert(`更新失敗：${error.message}`);
-        return;
-      }
-    }
-
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === selectedRecord.id
-          ? { ...r, doctorNote: editNote, disposition: editDisposition }
-          : r
-      )
-    );
-    setIsEditing(false);
+  const handleResize = (clientX: number) => {
+    const bounds = layoutRef.current?.getBoundingClientRect();
+    if (!bounds) return;
+    const availableWidth = bounds.width - 34;
+    const nextWidth = ((clientX - bounds.left - 17) / availableWidth) * 100;
+    setListWidth(Math.min(75, Math.max(25, nextWidth)));
   };
 
   return (
@@ -336,16 +340,20 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
 
       {/* 未點選病患：整寬表格；已點選病患：左右雙欄 */}
       <div
+        ref={layoutRef}
         style={{
           display: 'grid',
-          gridTemplateColumns: selectedRecord ? '340px minmax(0, 1fr)' : 'minmax(0, 1fr)',
-          gap: '18px',
+          gridTemplateColumns: selectedRecord
+            ? `minmax(0, ${listWidth}fr) 10px minmax(0, ${100 - listWidth}fr)`
+            : 'minmax(0, 1fr)',
+          gap: selectedRecord ? '12px' : '0',
           alignItems: 'start',
         }}
       >
         {/* 左側卡片：未選中時為完整橫向表格；選中後變為左側精簡清單 */}
         <div
           style={{
+            minWidth: 0,
             backgroundColor: isDarkMode ? '#1E293B' : 'white',
             borderRadius: '12px',
             border: '1px solid #E2E8F0',
@@ -353,26 +361,156 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
             boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
           }}
         >
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setPage(1);
-            }}
-            placeholder="搜尋姓名或病歷號"
+          <div
             style={{
-              width: selectedRecord ? '100%' : '260px',
-              maxWidth: '100%',
-              boxSizing: 'border-box',
-              padding: '8px 12px',
-              borderRadius: '8px',
-              border: '1px solid #CBD5E1',
-              fontSize: '13px',
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '8px 12px',
               marginBottom: '12px',
-              outline: 'none',
             }}
-          />
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <button
+                type="button"
+                aria-label="前一天"
+                onClick={() => {
+                  setStartDate((date) => shiftDate(date, -1));
+                  setEndDate((date) => shiftDate(date, -1));
+                  setPage(1);
+                }}
+                style={{
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '6px',
+                  backgroundColor: 'white',
+                  color: '#475569',
+                  width: '30px',
+                  height: '30px',
+                  cursor: 'pointer',
+                }}
+              >
+                ‹
+              </button>
+              <span
+                aria-live="polite"
+                style={{
+                  minWidth: '128px',
+                  textAlign: 'center',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  color: isDarkMode ? '#F8FAFC' : '#1E293B',
+                }}
+              >
+                {startDate === endDate
+                  ? `${startDate === toDateInputValue(new Date()) ? '今天 · ' : ''}${formatDateLabel(startDate)}`
+                  : `${formatDateLabel(startDate)} – ${formatDateLabel(endDate)}`}
+              </span>
+              <button
+                type="button"
+                aria-label="後一天"
+                onClick={() => {
+                  setStartDate((date) => shiftDate(date, 1));
+                  setEndDate((date) => shiftDate(date, 1));
+                  setPage(1);
+                }}
+                style={{
+                  border: '1px solid #CBD5E1',
+                  borderRadius: '6px',
+                  backgroundColor: 'white',
+                  color: '#475569',
+                  width: '30px',
+                  height: '30px',
+                  cursor: 'pointer',
+                }}
+              >
+                ›
+              </button>
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: '#64748B' }}>
+              起日
+              <input
+                aria-label="篩選起日"
+                type="date"
+                value={startDate}
+                max={endDate}
+                onChange={(event) => {
+                  if (!event.target.value) return;
+                  setStartDate(event.target.value);
+                  setPage(1);
+                }}
+                style={{ padding: '6px 7px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '12px' }}
+              />
+            </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', color: '#64748B' }}>
+              迄日
+              <input
+                aria-label="篩選迄日"
+                type="date"
+                value={endDate}
+                min={startDate}
+                onChange={(event) => {
+                  if (!event.target.value) return;
+                  setEndDate(event.target.value);
+                  setPage(1);
+                }}
+                style={{ padding: '6px 7px', border: '1px solid #CBD5E1', borderRadius: '6px', fontSize: '12px' }}
+              />
+            </label>
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                setSearchQuery(searchText.trim());
+                setPage(1);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                flex: '1 1 220px',
+                minWidth: 0,
+                marginLeft: 'auto',
+              }}
+            >
+              <input
+                type="search"
+                value={searchText}
+                onChange={(event) => setSearchText(event.target.value)}
+                placeholder="搜尋姓名或病歷號"
+                aria-label="搜尋姓名或病歷號"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  boxSizing: 'border-box',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #CBD5E1',
+                  fontSize: '13px',
+                  outline: 'none',
+                }}
+              />
+              <button
+                type="submit"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  padding: '8px 12px',
+                  border: 'none',
+                  borderRadius: '8px',
+                  backgroundColor: '#2563EB',
+                  color: 'white',
+                  fontSize: '13px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer',
+                }}
+              >
+                <Search size={14} />
+                搜尋
+              </button>
+            </form>
+          </div>
 
           {!selectedRecord ? (
             <div style={{ overflowX: 'auto' }}>
@@ -591,10 +729,61 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
           </div>
         </div>
 
+        {selectedRecord && (
+          <div
+            role="separator"
+            aria-label="調整病例清單與詳細內容寬度"
+            aria-orientation="vertical"
+            aria-valuemin={25}
+            aria-valuemax={75}
+            aria-valuenow={Math.round(listWidth)}
+            title="拖曳調整左右欄寬度"
+            tabIndex={0}
+            onPointerDown={(event) => {
+              event.currentTarget.setPointerCapture(event.pointerId);
+              setIsResizing(true);
+            }}
+            onPointerMove={(event) => {
+              if (isResizing) handleResize(event.clientX);
+            }}
+            onPointerUp={() => setIsResizing(false)}
+            onPointerCancel={() => setIsResizing(false)}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowLeft') {
+                event.preventDefault();
+                setListWidth((width) => Math.max(25, width - 2));
+              } else if (event.key === 'ArrowRight') {
+                event.preventDefault();
+                setListWidth((width) => Math.min(75, width + 2));
+              }
+            }}
+            style={{
+              alignSelf: 'stretch',
+              minHeight: '100%',
+              display: 'flex',
+              justifyContent: 'center',
+              cursor: 'col-resize',
+              touchAction: 'none',
+              userSelect: 'none',
+            }}
+          >
+            <div
+              style={{
+                width: '4px',
+                alignSelf: 'stretch',
+                minHeight: '48px',
+                borderRadius: '999px',
+                backgroundColor: isResizing ? '#2563EB' : '#CBD5E1',
+              }}
+            />
+          </div>
+        )}
+
         {/* 右欄：點選病患後才出現的處置紀錄詳情 */}
         {selectedRecord && (
           <div
             style={{
+              minWidth: 0,
               backgroundColor: isDarkMode ? '#1E293B' : 'white',
               borderRadius: '12px',
               border: '1px solid #E2E8F0',
@@ -614,67 +803,22 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
                 處置紀錄詳情
               </h3>
 
-              <div style={{ display: 'flex', gap: '8px' }}>
-                {!isEditing ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsEditing(true);
-                      setEditNote(selectedRecord.doctorNote || '');
-                      setEditDisposition(selectedRecord.disposition);
-                    }}
-                    style={{
-                      padding: '5px 12px',
-                      borderRadius: '6px',
-                      border: '1px solid #BFDBFE',
-                      backgroundColor: '#EFF6FF',
-                      color: '#2563EB',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    編輯
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleSaveEdit}
-                    style={{
-                      padding: '5px 12px',
-                      borderRadius: '6px',
-                      border: 'none',
-                      backgroundColor: '#2563EB',
-                      color: 'white',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    儲存
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedId(null);
-                    setIsEditing(false);
-                  }}
-                  style={{
-                    padding: '5px 12px',
-                    borderRadius: '6px',
-                    border: '1px solid #E2E8F0',
-                    backgroundColor: 'white',
-                    color: '#475569',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  ✕ 關閉
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                style={{
+                  padding: '5px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid #E2E8F0',
+                  backgroundColor: 'white',
+                  color: '#475569',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                ✕ 關閉
+              </button>
             </div>
 
             <div
@@ -782,7 +926,7 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
 
             <div style={{ marginBottom: '16px' }}>
               <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
-                AI 預測（就診當下）
+                預後去向預測
               </div>
               <div
                 style={{
@@ -795,7 +939,6 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
                   color: '#059669',
                 }}
               >
-                3 小時惡化機率 {Number(selectedRecord.riskPercent).toFixed(2)}%，轉歸預測：
                 {selectedRecord.aiDispositionLabel}
               </div>
             </div>
@@ -857,58 +1000,10 @@ export default function Records({ isDarkMode }: { isDarkMode?: boolean }) {
               </div>
               <div>
                 <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '4px' }}>急診去向</div>
-                {isEditing ? (
-                  <input
-                    type="text"
-                    value={editDisposition}
-                    onChange={(e) => setEditDisposition(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '5px 8px',
-                      borderRadius: '6px',
-                      border: '1px solid #CBD5E1',
-                      fontSize: '12px',
-                    }}
-                  />
-                ) : (
-                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>
-                    {selectedRecord.disposition}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div style={{ marginBottom: '14px' }}>
-              <div style={{ fontSize: '11px', color: '#94A3B8', marginBottom: '6px' }}>
-                其他相關處置內容
-              </div>
-              {isEditing ? (
-                <textarea
-                  value={editNote}
-                  onChange={(e) => setEditNote(e.target.value)}
-                  rows={2}
-                  style={{
-                    width: '100%',
-                    boxSizing: 'border-box',
-                    padding: '8px 12px',
-                    borderRadius: '8px',
-                    border: '1px solid #CBD5E1',
-                    fontSize: '13px',
-                  }}
-                />
-              ) : (
-                <div
-                  style={{
-                    border: '1px solid #E2E8F0',
-                    borderRadius: '8px',
-                    padding: '10px 12px',
-                    fontSize: '13px',
-                    color: selectedRecord.doctorNote ? '#1E293B' : '#94A3B8',
-                  }}
-                >
-                  {selectedRecord.doctorNote || '無補充內容'}
+                <div style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A' }}>
+                  {selectedRecord.disposition}
                 </div>
-              )}
+              </div>
             </div>
 
             <div style={{ fontSize: '12px', color: '#64748B' }}>
