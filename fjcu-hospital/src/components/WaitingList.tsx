@@ -464,6 +464,7 @@ export default function WaitingList() {
   };
 
   const handleAddDemoPatient = () => {
+    if (isAdmin) return;
     const newPatient = createDemoPatient(demoSeqRef.current++, demoMinuteRef.current++);
     const nextDemoList = [newPatient, ...demoPatients];
     const nextAll = [...nextDemoList, ...patients];
@@ -632,23 +633,25 @@ export default function WaitingList() {
               重置名單（已加 {demoPatients.length}）
             </button>
           )}
-          <button
-            type="button"
-            onClick={handleAddDemoPatient}
-            style={{
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              background: 'linear-gradient(180deg, #F97316 0%, #EA580C 100%)',
-              color: '#fff',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              boxShadow: '0 2px 6px rgba(234, 88, 12, 0.35)',
-            }}
-          >
-            ＋ 新增隨機模擬病患
-          </button>
+          {!isAdmin && (
+            <button
+              type="button"
+              onClick={handleAddDemoPatient}
+              style={{
+                padding: '7px 14px',
+                borderRadius: '8px',
+                border: 'none',
+                background: 'linear-gradient(180deg, #F97316 0%, #EA580C 100%)',
+                color: '#fff',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                boxShadow: '0 2px 6px rgba(234, 88, 12, 0.35)',
+              }}
+            >
+              ＋ 新增隨機模擬病患
+            </button>
+          )}
         </div>
       </div>
     );

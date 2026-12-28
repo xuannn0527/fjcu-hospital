@@ -138,7 +138,19 @@ function formatMetric(val?: string | number | null): string {
   return String(val);
 }
 
+// 管理員只能檢視
+function getIsReadOnly(): boolean {
+  try {
+    const user = JSON.parse(localStorage.getItem('ed_cdss_user') || 'null');
+    const role = String(user?.role_type || '').toLowerCase();
+    return role === 'admin' || role === 'system_admin';
+  } catch {
+    return true;
+  }
+}
+
 export default function AiAdminPanel() {
+  const readOnly = getIsReadOnly();
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
@@ -336,7 +348,7 @@ export default function AiAdminPanel() {
   };
 
   const handleActivateVersion = async (version: string) => {
-    if (version === activeVersion || switchingVersion) return;
+    if (readOnly || version === activeVersion || switchingVersion) return;
     setSwitchingVersion(version);
     setModelsError('');
     try {
@@ -356,7 +368,7 @@ export default function AiAdminPanel() {
   };
 
   const handleClearSwapLogs = async () => {
-    if (swapLogs.length === 0 || clearingLogs) return;
+    if (readOnly || swapLogs.length === 0 || clearingLogs) return;
     setClearingLogs(true);
     setModelsError('');
     try {
@@ -409,8 +421,8 @@ export default function AiAdminPanel() {
       else icuBuckets.low += 1;
 
       if (p.triage >= 1 && p.triage <= 5) triageCounts[p.triage] += 1;
-      if (p.disposition.includes('加護病房')) dispositions.icu += 1;
-      else if (p.disposition.includes('住院')) dispositions.ward += 1;
+      if (p.disposition === '加護病房') dispositions.icu += 1;
+      else if (p.disposition === '住院') dispositions.ward += 1;
       else dispositions.discharge += 1;
 
       if (p.age < 40) ageBuckets.young += 1;
@@ -1017,11 +1029,11 @@ export default function AiAdminPanel() {
                   <button
                     key={v}
                     type="button"
-                    disabled={isActive || Boolean(switchingVersion)}
+                    disabled={readOnly || isActive || Boolean(switchingVersion)}
                     onClick={() => handleActivateVersion(v)}
-                    style={{ padding: '6px 12px', borderRadius: '6px', border: `1px solid ${isActive ? 'rgba(52, 211, 153, 0.45)' : '#475569'}`, backgroundColor: isActive ? 'rgba(16, 185, 129, 0.08)' : '#1E293B', color: isActive ? '#34D399' : '#F8FAFC', fontSize: '12px', fontWeight: 700, cursor: isActive || switchingVersion ? 'default' : 'pointer' }}
+                    style={{ padding: '6px 12px', borderRadius: '6px', border: `1px solid ${isActive ? 'rgba(52, 211, 153, 0.45)' : '#475569'}`, backgroundColor: isActive ? 'rgba(16, 185, 129, 0.08)' : '#1E293B', color: isActive ? '#34D399' : '#F8FAFC', fontSize: '12px', fontWeight: 700, cursor: readOnly || isActive || switchingVersion ? 'default' : 'pointer' }}
                   >
-                    {isActive ? `${v} 啟用中` : switchingVersion === v ? '切換中...' : `切換至 ${v}`}
+                    {isActive ? `${v} 啟用中` : readOnly ? `${v}（僅供檢視）` : switchingVersion === v ? '切換中...' : `切換至 ${v}`}
                   </button>
                 );
               })}
@@ -1092,7 +1104,7 @@ export default function AiAdminPanel() {
                     <History size={16} color="#C4B5FD" />
                     <span>版本切換歷程</span>
                   </div>
-                  {swapLogs.length > 0 && (
+                  {!readOnly && swapLogs.length > 0 && (
                     <button
                       type="button"
                       disabled={clearingLogs}
