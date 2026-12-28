@@ -20,6 +20,16 @@ import {
   ChevronDown,
   X,
 } from 'lucide-react';
+// 新增建好的五個模
+import { loadDemo30, type ModelKey, type PatientDemoRow } from '../utils/demo30Loader';
+
+const MODEL_BUTTONS: { key: ModelKey; label: string }[] = [
+  { key: 'catboost', label: 'CatBoost' },
+  { key: 'xgb',      label: 'XGBoost' },
+  { key: 'rf',       label: '隨機森林' },
+  { key: 'svm',      label: 'SVM' },
+  { key: 'lgr',      label: '羅吉斯迴歸' },
+];
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
@@ -100,10 +110,39 @@ export default function IntoConsult() {
   const [loading, setLoading] = useState<boolean>(true);
   const [patient, setPatient] = useState<any>(null);
 
-  // 「查詢依據」展開區塊與可收合模型參考卡片狀態
-  const [showReferencePanel, setShowReferencePanel] = useState<boolean>(false);
-  const [isReferenceCollapsed, setIsReferenceCollapsed] = useState<boolean>(false);
+  const [demoRows, setDemoRows] = useState<PatientDemoRow[]>([]);
+const [selectedModel, setSelectedModel] = useState<ModelKey | null>(null); // 預設 null，畫面乾淨
+const [isReferenceCollapsed, setIsReferenceCollapsed] = useState<boolean>(false);
 
+useEffect(() => {
+  loadDemo30()
+    .then(setDemoRows)
+    .catch((err) => console.error('讀取 demo30.csv 失敗:', err));
+}, []);
+
+// 用資料庫的 excel_row_id（patient.id）或姓名去對應 CSV 那一列
+const matchedDemoRow = patient
+  ? demoRows.find((r) => String(r.rowId) === String(patient.id)) ??
+    demoRows.find((r) => r.name === patient.name) ??
+    null
+  : null;
+
+const activeMeta = MODEL_BUTTONS.find((m) => m.key === selectedModel) ?? null;
+const activePred = selectedModel && matchedDemoRow ? matchedDemoRow.models[selectedModel] : null;
+// 統計五個模型分別投給哪個類別
+const modelBreakdown = {
+  ICU: MODEL_BUTTONS.filter(
+    (m) => matchedDemoRow?.models[m.key]?.pred === 'ICU'
+  ).map((m) => m.label),
+
+  住院: MODEL_BUTTONS.filter(
+    (m) => matchedDemoRow?.models[m.key]?.pred === '住院'
+  ).map((m) => m.label),
+
+  出院: MODEL_BUTTONS.filter(
+    (m) => matchedDemoRow?.models[m.key]?.pred === '出院'
+  ).map((m) => m.label),
+};
   // 多組處置建議方案（按「更換處置建議」時輪替切換）
   const treatmentSets: TreatmentItem[][] = [
     [
@@ -391,7 +430,7 @@ export default function IntoConsult() {
         ? mapDispositionSelectDefault(patient.ai_disposition)
         : DEFAULT_DISPOSITION
     );
-    setShowReferencePanel(false);
+    setSelectedModel(null);
   };
 
   const getCategoryBadgeStyle = (category: TreatmentItem['category']) => {
@@ -644,7 +683,7 @@ export default function IntoConsult() {
       >
         {/* 左側欄位 */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0 }}>
-          {showReferencePanel && (
+          {selectedModel && activeMeta && activePred && matchedDemoRow && (
             <div
               style={{
                 backgroundColor: 'white',
@@ -660,31 +699,35 @@ export default function IntoConsult() {
                   justifyContent: 'space-between',
                   alignItems: 'flex-start',
                   gap: '16px',
-                  paddingBottom: '16px',
+                  paddingBottom: '14px',
                   borderBottom: '1px solid #F1F5F9',
                 }}
               >
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                    <span style={{ fontSize: '14px', fontWeight: 800, color: '#0F172A' }}>
-                      預後評估
-                    </span>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>
+                    單一模型結果 · {activeMeta.label}
                   </div>
-
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '16px', flexWrap: 'wrap', marginTop: '6px' }}>
-                    <span style={{ fontSize: '26px', fontWeight: 900, color: admitStyle.badgeText, lineHeight: 1.05 }}>
-                      {admitMetrics.label}
-                    </span>
-                    <span style={{ fontSize: '13px', color: '#475569', fontWeight: 600 }}>
-                      ICU {admitMetrics.icuPct}% · 一般病房 {admitMetrics.wardPct}%
-                    </span>
+                  <div
+                    style={{
+                      fontSize: '26px',
+                      fontWeight: 900,
+                      color:
+                        activePred.pred === 'ICU'
+                          ? '#DC2626'
+                          : activePred.pred === '住院'
+                          ? '#B45309'
+                          : '#059669',
+                      lineHeight: 1.05,
+                    }}
+                  >
+                    {activePred.pred}
                   </div>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setShowReferencePanel(false)}
-                  title="關閉依據面板"
+                  onClick={() => setSelectedModel(null)}
+                  title="關閉模型面板"
                   style={{
                     border: 'none',
                     background: 'transparent',
@@ -697,203 +740,60 @@ export default function IntoConsult() {
                 </button>
               </div>
 
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '12px 0',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setIsReferenceCollapsed((prev) => !prev)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    border: 'none',
-                    background: 'transparent',
-                    color: '#475569',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    padding: 0,
-                  }}
-                >
-                  {isReferenceCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                  <span>收合模型參考依據</span>
-                </button>
-
-                <span
-                  style={{
-                    backgroundColor: '#ECFDF5',
-                    color: '#059669',
-                    border: '1px solid #A7F3D0',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '3px 10px',
-                    borderRadius: '6px',
-                  }}
-                >
-                  預後模型
-                </span>
-              </div>
-              
-              {!isReferenceCollapsed && (
-                <div
-                  style={{
-                    backgroundColor: '#FFFBEB',
-                    border: '1px solid #FDE68A',
-                    borderRadius: '10px',
-                    padding: '16px',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      marginBottom: '12px',
-                    }}
-                  >
-                    <span style={{ fontSize: '14px', fontWeight: 800, color: '#B45309' }}>
-                      模型參考依據
-                    </span>
-                    <span
-                      style={{
-                        backgroundColor: '#FEF3C7',
-                        color: '#92400E',
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        padding: '2px 8px',
-                        borderRadius: '6px',
-                      }}
-                    >
-                      指標摘要
-                    </span>
-                  </div>
-
-                  {(patient.reference_cards || []).length === 0 ? (
-                    <div
-                      style={{
-                        backgroundColor: 'white',
-                        border: '1px solid #FDE68A',
-                        borderRadius: '8px',
-                        padding: '14px 16px',
-                      }}
-                    >
-                      <div style={{ fontSize: '13px', fontWeight: 700, color: '#92400E', marginBottom: '10px' }}>
-                        尚無特徵貢獻紀錄
-                      </div>
+              {/* 該模型的三類機率 */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px', fontSize: '13px' }}>
+                {[
+                  { label: 'ICU機率',  val: activePred.icuProb,       color: '#EF4444' },
+                  { label: '住院機率', val: activePred.wardProb,      color: '#F59E0B' },
+                  { label: '出院機率', val: activePred.dischargeProb, color: '#10B981' },
+                ].map((bar) => (
+                  <div key={bar.label} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <span style={{ width: '64px', color: '#475569' }}>{bar.label}</span>
+                    <div style={{ flex: 1, height: '8px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
                       <div
                         style={{
-                          display: 'grid',
-                          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                          gap: '8px',
-                          fontSize: '12px',
-                          color: '#334155',
+                          width: `${(bar.val * 100).toFixed(1)}%`,
+                          height: '100%',
+                          backgroundColor: bar.color,
+                          borderRadius: '999px',
                         }}
-                      >
-                        <div>檢傷級數：{patient.level} 級</div>
-                        <div>體溫：{patient.vitals?.temperature ?? '--'} °C</div>
-                        <div>心跳：{patient.vitals?.heartRate ?? '--'} bpm</div>
-                        <div>呼吸：{patient.vitals?.respiratoryRate ?? '--'} 次/分</div>
-                        <div>
-                          血壓：{patient.vitals?.systolicBloodPressure ?? '--'} /{' '}
-                          {patient.vitals?.diastolicBloodPressure ?? '--'} mmHg
-                        </div>
-                        <div>血氧：{patient.vitals?.spo2 ?? '--'}%</div>
-                      </div>
+                      />
                     </div>
-                  ) : (
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                        gap: '10px',
-                      }}
-                    >
-                      {(patient.reference_cards || []).map((card: ReferenceCardItem, i: number) => {
-                        const isUp = card.direction === 'up';
-                        const barWidth = Math.min(Math.max(Math.abs(card.impact) * 28, 12), 100);
-                        return (
-                          <div
-                            key={i}
-                            style={{
-                              backgroundColor: isUp ? '#FFF1F2' : '#ECFDF5',
-                              border: `1px solid ${isUp ? '#FECDD3' : '#A7F3D0'}`,
-                              borderRadius: '8px',
-                              padding: '10px 12px',
-                            }}
-                          >
-                            <div
-                              style={{
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                gap: '6px',
-                                marginBottom: '8px',
-                              }}
-                            >
-                              <span
-                                style={{
-                                  fontSize: '12px',
-                                  fontWeight: 700,
-                                  color: '#1E293B',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                  whiteSpace: 'nowrap',
-                                }}
-                                title={card.label}
-                              >
-                                {card.label}
-                              </span>
+                    <strong style={{ width: '48px', textAlign: 'right' }}>
+                      {(bar.val * 100).toFixed(1)}%
+                    </strong>
+                  </div>
+                ))}
+              </div>
 
-                              <span
-                                style={{
-                                  backgroundColor: isUp ? '#FFE4E6' : '#D1FAE5',
-                                  color: isUp ? '#BE123C' : '#047857',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  padding: '2px 7px',
-                                  borderRadius: '999px',
-                                  whiteSpace: 'nowrap',
-                                }}
-                              >
-                                {isUp
-                                  ? `推升重症 +${Math.abs(card.impact).toFixed(2)}`
-                                  : `降低重症 ${card.impact.toFixed(2)}`}
-                              </span>
-                            </div>
-
-                            <div
-                              style={{
-                                height: '4px',
-                                width: '100%',
-                                backgroundColor: isUp ? '#FECDD3' : '#A7F3D0',
-                                borderRadius: '999px',
-                                overflow: 'hidden',
-                              }}
-                            >
-                              <div
-                                style={{
-                                  height: '100%',
-                                  width: `${barWidth}%`,
-                                  backgroundColor: isUp ? '#E11D48' : '#10B981',
-                                  borderRadius: '999px',
-                                }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* CSV 原始的 9 項生命徵象 */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: '8px',
+                  marginTop: '14px',
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid #E2E8F0',
+                  borderRadius: '10px',
+                  padding: '12px 14px',
+                  fontSize: '12px',
+                  color: '#334155',
+                }}
+              >
+                <div>hsex：{matchedDemoRow.vitals.hsex}</div>
+                <div>age：{matchedDemoRow.vitals.age}</div>
+                <div>degree：{matchedDemoRow.vitals.degree}</div>
+                <div>temperature：{matchedDemoRow.vitals.temperature}</div>
+                <div>pulse：{matchedDemoRow.vitals.pulse}</div>
+                <div>RR：{matchedDemoRow.vitals.RR}</div>
+                <div>SBP：{matchedDemoRow.vitals.SBP}</div>
+                <div>DBP：{matchedDemoRow.vitals.DBP}</div>
+                <div>spo2：{matchedDemoRow.vitals.spo2}</div>
+              </div>
             </div>
           )}
+
 
           {/* 左側主卡片：AI 建議處置項目 + 醫師整體決策 + 急診去向 + 送出按鈕 */}
           <div
@@ -1149,52 +1049,90 @@ export default function IntoConsult() {
             </div>
           </div>
         </div>
+<div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        {matchedDemoRow && (
+  <div
+    style={{
+      backgroundColor: 'white',
+      borderRadius: '14px',
+      border: '1px solid #E2E8F0',
+      padding: '18px 20px',
+      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+    }}
+  >
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+      <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>五模型多數決</span>
+      <span style={{ fontSize: '12px', color: '#64748B', fontWeight: 600 }}>
+        該類機率 {(matchedDemoRow.targetProb * 100).toFixed(1)}%
+      </span>
+    </div>
 
-        {/* 右側邊欄：AI 預後去向卡片 + AI 快捷控制器 */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+    <div
+      style={{
+        fontSize: '24px',
+        fontWeight: 900,
+        color:
+          matchedDemoRow.voteResult === 'ICU'
+            ? '#DC2626'
+            : matchedDemoRow.voteResult === '住院'
+            ? '#D97706'
+            : '#059669',
+        marginBottom: '12px',
+      }}
+    >
+      {matchedDemoRow.voteResult}
+    </div>
+
+    {/* 票數與模型分組 */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px', fontSize: '12px', color: '#334155' }}>
+      {(['ICU', '住院', '出院'] as const).map((category) => {
+        const names = modelBreakdown[category] ?? [];
+        return (
           <div
+            key={category}
             style={{
-              backgroundColor: 'white',
-              borderRadius: '14px',
-              border: '1px solid #E2E8F0',
-              padding: '18px 20px',
-              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              gap: '8px',
+              padding: '6px 8px',
+              borderRadius: '8px',
+              backgroundColor: '#F8FAFC',
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>預後評估</span>
-            </div>
-
-            <div style={{ marginBottom: '14px' }}>
-              <div style={{ fontSize: '24px', fontWeight: 800, color: admitStyle.badgeText, lineHeight: 1.2 }}>
-                {admitMetrics.label}
-              </div>
-            </div>
-
-            {/* ICU / 一般病房機率分布條 */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#475569', marginBottom: '4px' }}>
-                  <span>ICU 加護病房</span>
-                  <strong style={{ color: '#DC2626' }}>{admitMetrics.icuPct}%</strong>
-                </div>
-                <div style={{ height: '6px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
-                  <div style={{ width: `${admitMetrics.icuPct}%`, height: '100%', backgroundColor: '#EF4444', borderRadius: '999px' }} />
-                </div>
-              </div>
-
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: '#475569', marginBottom: '4px' }}>
-                  <span>一般病房</span>
-                  <strong style={{ color: '#D97706' }}>{admitMetrics.wardPct}%</strong>
-                </div>
-                <div style={{ height: '6px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
-                  <div style={{ width: `${admitMetrics.wardPct}%`, height: '100%', backgroundColor: '#F59E0B', borderRadius: '999px' }} />
-                </div>
-              </div>
-            </div>
+            <strong style={{ whiteSpace: 'nowrap' }}>
+              {category}（{names.length} 票）
+            </strong>
+            <span style={{ textAlign: 'right', color: '#475569' }}>
+              {names.length > 0 ? names.join('、') : '—'}
+            </span>
           </div>
+        );
+      })}
+    </div>
 
+    {/* CSV 原始的整體三類機率 */}
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+      {[
+        { label: 'ICU機率',  val: matchedDemoRow.icuProb,       color: '#EF4444' },
+        { label: '住院機率', val: matchedDemoRow.wardProb,      color: '#F59E0B' },
+        { label: '出院機率', val: matchedDemoRow.dischargeProb, color: '#10B981' },
+      ].map((bar) => (
+        <div key={bar.label}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569', marginBottom: '2px' }}>
+            <span>{bar.label}</span>
+            <strong>{(bar.val * 100).toFixed(1)}%</strong>
+          </div>
+          <div style={{ height: '5px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
+            <div style={{ width: `${(bar.val * 100).toFixed(1)}%`, height: '100%', backgroundColor: bar.color, borderRadius: '999px' }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+)}
+
+          {/* 快捷控制器：5 模型 + 更換處置建議（統一顏色、置中、無副標） */}
           <div
             style={{
               backgroundColor: 'white',
@@ -1246,31 +1184,35 @@ export default function IntoConsult() {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowReferencePanel(true);
-                  setIsReferenceCollapsed(false);
-                }}
-                style={{
-                  width: '100%',
-                  padding: '11px 14px',
-                  borderRadius: '8px',
-                  border: '1px solid #FDE68A',
-                  backgroundColor: '#FFFBEB',
-                  color: '#B45309',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                }}
-              >
-                <Search size={14} />
-                <span>查詢依據</span>
-              </button>
+              {MODEL_BUTTONS.map((btn) => {
+                const isActive = selectedModel === btn.key;
+                return (
+                  <button
+                    key={btn.key}
+                    type="button"
+                    onClick={() => {
+                      setSelectedModel(btn.key);
+                      setIsReferenceCollapsed(false);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '11px 14px',
+                      borderRadius: '8px',
+                      border: isActive ? '1px solid #D97706' : '1px solid #FDE68A',
+                      backgroundColor: isActive ? '#FEF3C7' : '#FFFBEB',
+                      color: '#B45309',
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {btn.label}
+                  </button>
+                );
+              })}
 
               <button
                 type="button"
@@ -1299,7 +1241,7 @@ export default function IntoConsult() {
         </div>
       </div>
 
-      {/* ==================== 確認送出彈窗 ==================== */}
+    {/* ==================== 確認送出彈窗 ==================== */}
       {isModalOpen && (
         <div
           style={{
