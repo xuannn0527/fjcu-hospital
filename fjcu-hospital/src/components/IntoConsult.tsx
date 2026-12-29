@@ -9,6 +9,7 @@ import {
   type AdmitDispositionLabel,
   type AdmitMetrics,
 } from './WaitingList';
+import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import {
   ArrowLeft,
   Bot,
@@ -110,7 +111,14 @@ export default function IntoConsult() {
   const [loading, setLoading] = useState<boolean>(true);
   const [patient, setPatient] = useState<any>(null);
 
-  const [demoRows, setDemoRows] = useState<PatientDemoRow[]>([]);
+  type VoteCategory = 'ICU' | '住院' | '出院';
+  const CATEGORY_COLOR: Record<VoteCategory, string> = {
+    ICU: '#EF4444',
+    住院: '#F59E0B',
+    出院: '#10B981',
+  };
+const [demoRows, setDemoRows] = useState<PatientDemoRow[]>([]);
+const [selectedCategory, setSelectedCategory] = useState<VoteCategory | null>(null);
 const [selectedModel, setSelectedModel] = useState<ModelKey | null>(null); // 預設 null，畫面乾淨
 const [isReferenceCollapsed, setIsReferenceCollapsed] = useState<boolean>(false);
 
@@ -126,23 +134,44 @@ const matchedDemoRow = patient
     demoRows.find((r) => r.name === patient.name) ??
     null
   : null;
+const modelBreakdown: Record<VoteCategory, string[]> = {
+    ICU: MODEL_BUTTONS.filter((m) => matchedDemoRow?.models[m.key]?.pred === 'ICU').map((m) => m.label),
+    住院: MODEL_BUTTONS.filter((m) => matchedDemoRow?.models[m.key]?.pred === '住院').map((m) => m.label),
+    出院: MODEL_BUTTONS.filter((m) => matchedDemoRow?.models[m.key]?.pred === '出院').map((m) => m.label),
+  };
 
-const activeMeta = MODEL_BUTTONS.find((m) => m.key === selectedModel) ?? null;
-const activePred = selectedModel && matchedDemoRow ? matchedDemoRow.models[selectedModel] : null;
-// 統計五個模型分別投給哪個類別
-const modelBreakdown = {
-  ICU: MODEL_BUTTONS.filter(
-    (m) => matchedDemoRow?.models[m.key]?.pred === 'ICU'
-  ).map((m) => m.label),
+  const pieData = (['住院', 'ICU', '出院'] as VoteCategory[])
+    .map((category) => ({
+      category,
+      name: category,
+      value: modelBreakdown[category].length,
+      color: CATEGORY_COLOR[category],
+    }))
+    .filter((d) => d.value > 0);
 
-  住院: MODEL_BUTTONS.filter(
-    (m) => matchedDemoRow?.models[m.key]?.pred === '住院'
-  ).map((m) => m.label),
+  const modelsInCategory = selectedCategory
+    ? MODEL_BUTTONS.filter((m) => matchedDemoRow?.models[m.key]?.pred === selectedCategory)
+    : [];
 
-  出院: MODEL_BUTTONS.filter(
-    (m) => matchedDemoRow?.models[m.key]?.pred === '出院'
-  ).map((m) => m.label),
-};
+  const resolvedModelKey: ModelKey | null =
+    selectedCategory && selectedModel && modelsInCategory.some((m) => m.key === selectedModel)
+      ? selectedModel
+      : modelsInCategory[0]?.key ?? null;
+const activeMeta = MODEL_BUTTONS.find((m) => m.key === resolvedModelKey) ?? null;
+const activePred =
+  resolvedModelKey && matchedDemoRow ? matchedDemoRow.models[resolvedModelKey] : null;
+const handleSelectCategory = (category: VoteCategory) => {
+    if (modelBreakdown[category].length === 0) return;
+    if (selectedCategory === category) {
+      setSelectedCategory(null);
+      setSelectedModel(null);
+      return;
+    }
+    const firstKey = MODEL_BUTTONS.find((m) => matchedDemoRow?.models[m.key]?.pred === category)?.key ?? null;
+    setSelectedCategory(category);
+    setSelectedModel(firstKey);
+  };
+
   // 多組處置建議方案（按「更換處置建議」時輪替切換）
   const treatmentSets: TreatmentItem[][] = [
     [
@@ -430,6 +459,7 @@ const modelBreakdown = {
         ? mapDispositionSelectDefault(patient.ai_disposition)
         : DEFAULT_DISPOSITION
     );
+    setSelectedCategory(null);
     setSelectedModel(null);
   };
 
@@ -671,25 +701,156 @@ const modelBreakdown = {
         </div>
       </div>
 
-      {/* ==================== 主體雙欄：左寬 / 右窄 ==================== */}
+      {/* ==================== 主體雙欄：左窄 / 右寬 ==================== */}
       <div
         style={{
           padding: '20px 24px',
           display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) 310px',
+          gridTemplateColumns: 'minmax(0, 4fr) minmax(0, 6fr)',
           gap: '20px',
           alignItems: 'start',
         }}
       >
-        {/* 左側欄位 */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0 }}>
-          {selectedModel && activeMeta && activePred && matchedDemoRow && (
+        {/* 左側欄位：上＝圓餅圖，下＝點擊才出現的模型決策下鑽解析 */}
+        {/* ==================== 左欄：圓餅圖 + 點擊才出現的分析面板 ==================== */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
+          {matchedDemoRow && (
             <div
               style={{
                 backgroundColor: 'white',
                 borderRadius: '14px',
                 border: '1px solid #E2E8F0',
-                padding: '20px 22px',
+                padding: '18px 20px',
+                boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>五模型多數決</span>
+                <span style={{ fontSize: '12px', color: '#64748B', fontWeight: 600 }}>
+                  該類機率 {(matchedDemoRow.targetProb * 100).toFixed(1)}%
+                </span>
+              </div>
+
+              <div
+                style={{
+                  fontSize: '24px',
+                  fontWeight: 900,
+                  color:
+                    matchedDemoRow.voteResult === 'ICU'
+                      ? '#DC2626'
+                      : matchedDemoRow.voteResult === '住院'
+                      ? '#D97706'
+                      : '#059669',
+                  marginBottom: '12px',
+                }}
+              >
+                {matchedDemoRow.voteResult}
+              </div>
+
+              {/* 可點擊圓餅圖 */}
+              <div style={{ position: 'relative', width: '100%', height: '185px', marginBottom: '10px' }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={pieData}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={48}
+                      outerRadius={74}
+                      paddingAngle={2}
+                      onClick={(entry) => handleSelectCategory(entry.category as VoteCategory)}
+                      style={{ cursor: 'pointer', outline: 'none' }}
+                    >
+                      {pieData.map((entry) => {
+                        const isSelected = selectedCategory === entry.category;
+                        const isDimmed = selectedCategory !== null && !isSelected;
+                        return (
+                          <Cell
+                            key={entry.category}
+                            fill={entry.color}
+                            stroke={isSelected ? '#0F172A' : '#FFFFFF'}
+                            strokeWidth={isSelected ? 3 : 2}
+                            opacity={isDimmed ? 0.45 : 1}
+                          />
+                        );
+                      })}
+                    </Pie>
+                    <Tooltip formatter={(value: number, name: string) => [`${value} 票`, name]} />
+                  </PieChart>
+                </ResponsiveContainer>
+
+                <div
+                  style={{
+                    pointerEvents: 'none',
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <span style={{ fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>
+                    {matchedDemoRow.voteResult}
+                  </span>
+                  <span style={{ fontSize: '11px', color: '#64748B' }}>點擊扇區</span>
+                </div>
+              </div>
+
+              {/* 票數與模型分組（可點擊展開下方長條圖） */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#334155' }}>
+                {(['ICU', '住院', '出院'] as VoteCategory[]).map((category) => {
+                  const names = modelBreakdown[category] ?? [];
+                  const isSelected = selectedCategory === category;
+                  return (
+                    <button
+                      key={category}
+                      type="button"
+                      disabled={names.length === 0}
+                      onClick={() => handleSelectCategory(category)}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: '8px',
+                        padding: '6px 8px',
+                        borderRadius: '8px',
+                        backgroundColor: isSelected ? '#EFF6FF' : '#F8FAFC',
+                        border: isSelected ? '1px solid #2563EB' : '1px solid transparent',
+                        cursor: names.length > 0 ? 'pointer' : 'default',
+                        opacity: names.length > 0 ? 1 : 0.65,
+                        textAlign: 'left',
+                      }}
+                    >
+                      <strong style={{ whiteSpace: 'nowrap' }}>
+                        {category}（{names.length} 票）
+                      </strong>
+                      <span style={{ textAlign: 'right', color: '#475569' }}>
+                        {names.length > 0 ? names.join('、') : '—'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div style={{ marginTop: '8px', fontSize: '11px', color: '#64748B', textAlign: 'center' }}>
+                {selectedCategory
+                  ? `已展開「${selectedCategory}」長條圖・再點一次可收合`
+                  : '點擊圓餅圖扇區查看該類別長條圖'}
+              </div>
+            </div>
+          )}
+
+          {/* 點擊圓餅圖後才出現在下方的分析面板 */}
+          {selectedCategory && activeMeta && activePred && matchedDemoRow && (
+            <div
+              style={{
+                backgroundColor: 'white',
+                borderRadius: '14px',
+                border: '1px solid #E2E8F0',
+                padding: '18px 20px',
                 boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
               }}
             >
@@ -698,18 +859,18 @@ const modelBreakdown = {
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'flex-start',
-                  gap: '16px',
-                  paddingBottom: '14px',
+                  gap: '12px',
+                  paddingBottom: '12px',
                   borderBottom: '1px solid #F1F5F9',
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>
-                    單一模型結果 · {activeMeta.label}
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#64748B', marginBottom: '4px' }}>
+                    模型決策下鑽解析 · {selectedCategory} · {activeMeta.label}
                   </div>
                   <div
                     style={{
-                      fontSize: '26px',
+                      fontSize: '22px',
                       fontWeight: 900,
                       color:
                         activePred.pred === 'ICU'
@@ -726,7 +887,10 @@ const modelBreakdown = {
 
                 <button
                   type="button"
-                  onClick={() => setSelectedModel(null)}
+                  onClick={() => {
+                    setSelectedCategory(null);
+                    setSelectedModel(null);
+                  }}
                   title="關閉模型面板"
                   style={{
                     border: 'none',
@@ -740,12 +904,37 @@ const modelBreakdown = {
                 </button>
               </div>
 
-              {/* 該模型的三類機率 */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px' }}>
+                {modelsInCategory.map((m) => {
+                  const isActive = m.key === resolvedModelKey;
+                  return (
+                    <button
+                      key={m.key}
+                      type="button"
+                      onClick={() => setSelectedModel(m.key)}
+                      style={{
+                        padding: '5px 12px',
+                        borderRadius: '999px',
+                        border: isActive ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
+                        backgroundColor: isActive ? '#EFF6FF' : 'white',
+                        color: isActive ? '#1D4ED8' : '#475569',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 該模型的三類機率長條圖 */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '14px', fontSize: '13px' }}>
                 {[
                   { label: 'ICU機率',  val: activePred.icuProb,       color: '#EF4444' },
-                  { label: '住院機率', val: activePred.wardProb,      color: '#F59E0B' },
-                  { label: '出院機率', val: activePred.dischargeProb, color: '#10B981' },
+                  { label: '住院機率', val: activePred.wardProb,      color: '#EAB308' },
+                  { label: '出院機率', val: activePred.dischargeProb, color: '#22C55E' },
                 ].map((bar) => (
                   <div key={bar.label} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                     <span style={{ width: '64px', color: '#475569' }}>{bar.label}</span>
@@ -770,13 +959,13 @@ const modelBreakdown = {
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                  gap: '8px',
+                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                  gap: '6px 10px',
                   marginTop: '14px',
                   backgroundColor: '#F8FAFC',
                   border: '1px solid #E2E8F0',
                   borderRadius: '10px',
-                  padding: '12px 14px',
+                  padding: '10px 12px',
                   fontSize: '12px',
                   color: '#334155',
                 }}
@@ -793,9 +982,10 @@ const modelBreakdown = {
               </div>
             </div>
           )}
+        </div>
 
-
-          {/* 左側主卡片：AI 建議處置項目 + 醫師整體決策 + 急診去向 + 送出按鈕 */}
+        {/* ==================== 左欄：AI 建議處置項目 ==================== */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px', minWidth: 0 }}>
           <div
             style={{
               backgroundColor: 'white',
@@ -1045,196 +1235,6 @@ const modelBreakdown = {
               >
                 <Check size={16} />
                 <span>確認處置並送出結果</span>
-              </button>
-            </div>
-          </div>
-        </div>
-<div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {matchedDemoRow && (
-  <div
-    style={{
-      backgroundColor: 'white',
-      borderRadius: '14px',
-      border: '1px solid #E2E8F0',
-      padding: '18px 20px',
-      boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-    }}
-  >
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-      <span style={{ fontSize: '13px', fontWeight: 700, color: '#334155' }}>五模型多數決</span>
-      <span style={{ fontSize: '12px', color: '#64748B', fontWeight: 600 }}>
-        該類機率 {(matchedDemoRow.targetProb * 100).toFixed(1)}%
-      </span>
-    </div>
-
-    <div
-      style={{
-        fontSize: '24px',
-        fontWeight: 900,
-        color:
-          matchedDemoRow.voteResult === 'ICU'
-            ? '#DC2626'
-            : matchedDemoRow.voteResult === '住院'
-            ? '#D97706'
-            : '#059669',
-        marginBottom: '12px',
-      }}
-    >
-      {matchedDemoRow.voteResult}
-    </div>
-
-    {/* 票數與模型分組 */}
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '12px', fontSize: '12px', color: '#334155' }}>
-      {(['ICU', '住院', '出院'] as const).map((category) => {
-        const names = modelBreakdown[category] ?? [];
-        return (
-          <div
-            key={category}
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'flex-start',
-              gap: '8px',
-              padding: '6px 8px',
-              borderRadius: '8px',
-              backgroundColor: '#F8FAFC',
-            }}
-          >
-            <strong style={{ whiteSpace: 'nowrap' }}>
-              {category}（{names.length} 票）
-            </strong>
-            <span style={{ textAlign: 'right', color: '#475569' }}>
-              {names.length > 0 ? names.join('、') : '—'}
-            </span>
-          </div>
-        );
-      })}
-    </div>
-
-    {/* CSV 原始的整體三類機率 */}
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
-      {[
-        { label: 'ICU機率',  val: matchedDemoRow.icuProb,       color: '#EF4444' },
-        { label: '住院機率', val: matchedDemoRow.wardProb,      color: '#F59E0B' },
-        { label: '出院機率', val: matchedDemoRow.dischargeProb, color: '#10B981' },
-      ].map((bar) => (
-        <div key={bar.label}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569', marginBottom: '2px' }}>
-            <span>{bar.label}</span>
-            <strong>{(bar.val * 100).toFixed(1)}%</strong>
-          </div>
-          <div style={{ height: '5px', backgroundColor: '#F1F5F9', borderRadius: '999px', overflow: 'hidden' }}>
-            <div style={{ width: `${(bar.val * 100).toFixed(1)}%`, height: '100%', backgroundColor: bar.color, borderRadius: '999px' }} />
-          </div>
-        </div>
-      ))}
-    </div>
-  </div>
-)}
-
-          {/* 快捷控制器：5 模型 + 更換處置建議（統一顏色、置中、無副標） */}
-          <div
-            style={{
-              backgroundColor: 'white',
-              borderRadius: '14px',
-              border: '1px solid #E2E8F0',
-              padding: '18px 20px',
-              boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span
-                  style={{
-                    width: '24px',
-                    height: '24px',
-                    borderRadius: '6px',
-                    backgroundColor: '#EFF6FF',
-                    color: '#2563EB',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Bot size={14} />
-                </span>
-                <span style={{ fontSize: '13px', fontWeight: 700, color: '#0F172A' }}>快捷控制器</span>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleResetController}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '4px 9px',
-                  borderRadius: '6px',
-                  border: '1px solid #E2E8F0',
-                  backgroundColor: 'white',
-                  color: '#64748B',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                <RefreshCw size={11} />
-                <span>重設</span>
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-              {MODEL_BUTTONS.map((btn) => {
-                const isActive = selectedModel === btn.key;
-                return (
-                  <button
-                    key={btn.key}
-                    type="button"
-                    onClick={() => {
-                      setSelectedModel(btn.key);
-                      setIsReferenceCollapsed(false);
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '11px 14px',
-                      borderRadius: '8px',
-                      border: isActive ? '1px solid #D97706' : '1px solid #FDE68A',
-                      backgroundColor: isActive ? '#FEF3C7' : '#FFFBEB',
-                      color: '#B45309',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {btn.label}
-                  </button>
-                );
-              })}
-
-              <button
-                type="button"
-                onClick={handleReplaceSuggestion}
-                style={{
-                  width: '100%',
-                  padding: '11px 14px',
-                  borderRadius: '8px',
-                  border: '1px solid #FDE68A',
-                  backgroundColor: '#FFFBEB',
-                  color: '#B45309',
-                  fontSize: '13px',
-                  fontWeight: 700,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                }}
-              >
-                <RefreshCw size={14} />
-                <span>更換處置建議</span>
               </button>
             </div>
           </div>
