@@ -13,12 +13,8 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
 import {
   ArrowLeft,
   Bot,
-  RefreshCw,
-  Search,
   Check,
   AlertTriangle,
-  ChevronRight,
-  ChevronDown,
   X,
 } from 'lucide-react';
 // 新增建好的五個模
@@ -74,31 +70,6 @@ function mapDispositionSelectDefault(label: AdmitDispositionLabel): string {
   return DEFAULT_DISPOSITION;
 }
 
-function getAdmitBadgeStyle(label: AdmitDispositionLabel) {
-  if (label === 'ICU病房') {
-    return {
-      badgeBg: '#FEF2F2',
-      badgeText: '#DC2626',
-      border: '#FCA5A5',
-      barColor: '#EF4444',
-    };
-  }
-  if (label === '一般病房') {
-    return {
-      badgeBg: '#FFFBEB',
-      badgeText: '#B45309',
-      border: '#FCD34D',
-      barColor: '#F59E0B',
-    };
-  }
-  return {
-    badgeBg: '#ECFDF5',
-    badgeText: '#059669',
-    border: '#6EE7B7',
-    barColor: '#10B981',
-  };
-}
-
 export default function IntoConsult() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -120,7 +91,6 @@ export default function IntoConsult() {
 const [demoRows, setDemoRows] = useState<PatientDemoRow[]>([]);
 const [selectedCategory, setSelectedCategory] = useState<VoteCategory | null>(null);
 const [selectedModel, setSelectedModel] = useState<ModelKey | null>(null); // 預設 null，畫面乾淨
-const [isReferenceCollapsed, setIsReferenceCollapsed] = useState<boolean>(false);
 
 useEffect(() => {
   loadDemo30()
@@ -194,7 +164,7 @@ const handleSelectCategory = (category: VoteCategory) => {
     ],
   ];
 
-  const [setIndex, setSetIndex] = useState<number>(0);
+  const setIndex = 0;
   const [dbTreatments, setDbTreatments] = useState<TreatmentItem[] | null>(null);
   const currentTreatments = dbTreatments ?? treatmentSets[setIndex];
 
@@ -430,39 +400,6 @@ const handleSelectCategory = (category: VoteCategory) => {
     );
   }
 
-  // 按「更換處置建議」時切換處置項目清單並重設勾選
-  const handleReplaceSuggestion = () => {
-    setDbTreatments(null);
-    const nextIdx = (setIndex + 1) % treatmentSets.length;
-    const nextList = treatmentSets[nextIdx];
-    setSetIndex(nextIdx);
-    setDecisionMode('adopt');
-    const nextSelected: Record<string, boolean> = {};
-    nextList.forEach((item, idx) => {
-      nextSelected[item.title] = idx === 0;
-    });
-    setSelectedTreatments(nextSelected);
-  };
-
-  const handleResetController = () => {
-    setDbTreatments(null);
-    setSetIndex(0);
-    setDecisionMode('adopt');
-    const firstList = treatmentSets[0];
-    const nextSelected: Record<string, boolean> = {};
-    firstList.forEach((item, idx) => {
-      nextSelected[item.title] = idx === 0;
-    });
-    setSelectedTreatments(nextSelected);
-    setDisposition(
-      patient?.ai_disposition
-        ? mapDispositionSelectDefault(patient.ai_disposition)
-        : DEFAULT_DISPOSITION
-    );
-    setSelectedCategory(null);
-    setSelectedModel(null);
-  };
-
   const getCategoryBadgeStyle = (category: TreatmentItem['category']) => {
     switch (category) {
       case '檢驗':
@@ -508,8 +445,6 @@ const handleSelectCategory = (category: VoteCategory) => {
     wardPct: 0,
     dischargePct: 0,
   };
-  const admitStyle = getAdmitBadgeStyle(admitMetrics.label);
-
   const openSubmitModal = () => {
     const label =
       decisionMode === 'adopt'
@@ -760,7 +695,10 @@ const handleSelectCategory = (category: VoteCategory) => {
                       innerRadius={48}
                       outerRadius={74}
                       paddingAngle={2}
-                      onClick={(entry) => handleSelectCategory(entry.category as VoteCategory)}
+                      onClick={(_, index) => {
+                        const category = pieData[index]?.category;
+                        if (category) handleSelectCategory(category);
+                      }}
                       style={{ cursor: 'pointer', outline: 'none' }}
                     >
                       {pieData.map((entry) => {
@@ -777,7 +715,7 @@ const handleSelectCategory = (category: VoteCategory) => {
                         );
                       })}
                     </Pie>
-                    <Tooltip formatter={(value: number, name: string) => [`${value} 票`, name]} />
+                    <Tooltip formatter={(value, name) => [`${value ?? 0} 票`, name]} />
                   </PieChart>
                 </ResponsiveContainer>
 
